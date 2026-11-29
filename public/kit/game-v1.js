@@ -31,13 +31,40 @@
 export const lerp = (a, b, k) => a + (b - a) * k;
 export const lerp2 = (a, b, k) => [lerp(a[0], b[0], k), lerp(a[1], b[1], k)];
 export const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-export const EASE = {
-  io: (k) => (k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2),
-  in: (k) => k * k,
-  out: (k) => 1 - (1 - k) * (1 - k),
-  lin: (k) => k,
+/**
+ * forgiving(obj, name, fallbackKey): the same object, except that reading a name it
+ * doesn't have gives obj[fallbackKey] (with one console warning) instead of undefined.
+ * A generated game that guesses EASE.inOut or P.jump or SND.coin should play on with a
+ * near miss, not die with "is not a function".
+ */
+function forgiving(obj, name, fallbackKey) {
+  const warned = new Set();
+  return new Proxy(obj, {
+    get(t, k, r) {
+      if (typeof k !== 'string' || k in t || k === 'then' || k === 'toJSON' || k === 'constructor' || k.startsWith('_') || t[fallbackKey] === undefined) return Reflect.get(t, k, r);
+      if (!warned.has(k)) {
+        warned.add(k);
+        try { console.warn('[kit/game] ' + name + '.' + k + ' does not exist; using ' + name + '.' + fallbackKey); } catch (_) { /* no console */ }
+      }
+      return t[fallbackKey];
+    },
+  });
+}
+
+const io = (k) => (k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2);
+const eIn = (k) => k * k;
+const eOut = (k) => 1 - (1 - k) * (1 - k);
+const lin = (k) => k;
+export const EASE = forgiving({
+  io, in: eIn, out: eOut, lin,
   soft: (k) => 0.5 - Math.cos(Math.PI * k) / 2,
-};
+  // the names people reach for
+  inOut: io, inout: io, easeInOut: io, inOutQuad: io, inOutSine: io, smooth: io,
+  inQuad: eIn, easeIn: eIn, outQuad: eOut, easeOut: eOut, linear: lin,
+  outBack: (k) => 1 + 2.70158 * Math.pow(k - 1, 3) + 1.70158 * Math.pow(k - 1, 2),
+  outCubic: (k) => 1 - Math.pow(1 - k, 3),
+  inCubic: (k) => k * k * k,
+}, 'EASE', 'soft');
 
 /** A seeded random number generator: rng(seed)() → [0, 1). Same seed, same game. */
 export function rng(seed) {
@@ -121,7 +148,8 @@ const BASE = {
   hF: [3, -57], hB: [-1, -57], eF: [-6, -78], eB: [-6, -78],
 };
 export const mk = (o, base = BASE) => Object.assign({}, base, o);
-export const P = {};
+const POSES = {};
+export const P = forgiving(POSES, 'P', 'ready');
 P.stand = mk({});
 P.ready = mk({ head: [2, -121], hF: [15, -84], eF: [5, -71], hB: [-4, -56], eB: [-6, -77] });
 P.crouch = mk({ head: [6, -100], chest: [4, -76], hip: [-2, -46], kF: [24, -30], kB: [12, -28], hF: [16, -60], eF: [10, -56], hB: [-8, -52], eB: [-8, -60] });
@@ -749,6 +777,8 @@ export function createSound() {
     record() { [523, 659, 784, 1047].forEach((f, i) => partial(f, f, 0.32, 0.05, 'triangle', 0.45, 0.1 + i * 0.075)); },
     lose() { partial(220, 90, 0.5, 0.25, 'triangle', 0.3); hiss(0.3, 0.1, 'lowpass', 900, 200, 0.7, 0.3); },
   };
+  // a sound that doesn't exist makes a small tok rather than an error
+  s.SND = forgiving(s.SND, 'SND', 'tok');
   return s;
 }
 

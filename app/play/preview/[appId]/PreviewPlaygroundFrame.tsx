@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { RefreshCw, Eye, Rocket, Check, ExternalLink } from 'lucide-react';
 import { useAppStorage } from '@/lib/playground/useAppStorage';
 import { ChangeAppPanel } from './ChangeAppPanel';
@@ -56,6 +56,22 @@ export function PreviewPlaygroundFrame({
   // the app keeps no state outside it, so a key bump is a clean restart.
   const [runId, setRunId] = useState(0);
 
+  // What the app crashed with, so "Fix the error" can send the real message
+  const [crash, setCrash] = useState<{ message: string; stack?: string } | null>(null);
+  useEffect(() => {
+    const onMessage = (e: MessageEvent) => {
+      if (!frameRef.current || e.source !== frameRef.current.contentWindow) return;
+      const d = e.data as { type?: string; message?: unknown; stack?: unknown } | null;
+      if (!d || typeof d !== 'object') return;
+      if (d.type === 'kpg_error') setCrash({ message: String(d.message || 'Unknown error').slice(0, 500), stack: typeof d.stack === 'string' ? d.stack : undefined });
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [frameRef]);
+  // a restart or a new version starts clean
+  // eslint-disable-next-line react-hooks/set-state-in-effect -- reset on a new run or new code
+  useEffect(() => { setCrash(null); }, [runId, srcDoc]);
+
   return (
     <div className="fixed inset-0 flex flex-col bg-white dark:bg-neutral-950">
       <div className="flex-shrink-0 flex items-center justify-between gap-3 px-3 py-1.5 border-b border-neutral-200 dark:border-neutral-800 bg-white/90 dark:bg-neutral-950/90 backdrop-blur">
@@ -106,7 +122,7 @@ export function PreviewPlaygroundFrame({
             <span className="flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400"><Check className="w-3.5 h-3.5" /> Live</span>
           )
         )}
-        {canEdit && appId && !versionLabel && <ChangeAppPanel appId={appId} />}
+        {canEdit && appId && !versionLabel && <ChangeAppPanel appId={appId} runtimeError={crash} />}
         <button
           onClick={() => setRunId((n) => n + 1)}
           title="Restart the app"

@@ -69,3 +69,17 @@ describe('small game skill', () => {
     expect(resolveDeps(['kit/game']).deps).toHaveLength(0)
   })
 })
+
+describe('the game kit forgives a guessed name', () => {
+  it('EASE, P and SND answer names they do not have instead of crashing the game', async () => {
+    const kit = await import('../public/kit/game-v1.js')
+    // the crash a built game hit: EASE.inOut is not a function
+    expect(kit.EASE.inOut(0.5)).toBeCloseTo(0.5)
+    expect(typeof kit.EASE.easeOutBounce).toBe('function')
+    expect(kit.P.jump).toBe(kit.P.ready)
+    const snd = kit.createSound()
+    expect(typeof snd.SND.coin).toBe('function')
+    // and the prompt names the real easings
+    expect(GAME_PROMPT).toContain('EASE.io')
+  })
+})

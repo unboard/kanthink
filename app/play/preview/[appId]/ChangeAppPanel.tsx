@@ -2,14 +2,18 @@
 
 import { useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { ImagePlus, Loader2, Undo2, Wand2, X, ArrowUp } from 'lucide-react';
+import { ImagePlus, Loader2, Undo2, Wand2, X, ArrowUp, Wrench } from 'lucide-react';
 
 /**
  * Change the app from the app itself: say what you want different (and show it with
  * a screenshot or two), and it rebuilds in place. The same build the app's thread
  * runs, written to the same thread, so the drawer and Kan's chat stay in step.
  */
-export function ChangeAppPanel({ appId }: { appId: string }) {
+export function ChangeAppPanel({ appId, runtimeError }: {
+  appId: string;
+  /** what the running app just crashed with, if it did: one tap sends it to be fixed */
+  runtimeError?: { message: string; stack?: string } | null;
+}) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [text, setText] = useState('');
@@ -45,18 +49,22 @@ export function ChangeAppPanel({ appId }: { appId: string }) {
    * fresh request: a locked screen or a network switch costs a tick, not the build,
    * and how it ended, good or bad, is read from the app itself.
    */
-  const submit = async () => {
-    const prompt = text.trim();
-    if (!prompt || working || uploading) return;
+  const submit = async (fix = false) => {
+    const prompt = fix ? 'Fix the runtime error the app just crashed with. Change only what that needs; keep everything else as it is.' : text.trim();
+    if (!prompt || working || (!fix && uploading)) return;
+    // whatever's asked, a crash on screen goes with it: the builder sees the real error
+    const lastError = runtimeError ? `${runtimeError.message}${runtimeError.stack ? `
+${runtimeError.stack.slice(0, 1500)}` : ''}` : undefined;
+    if (fix) setOpen(true);
     setWorking(true);
     setNote(null);
     setStep(null);
     try {
-      const imageUrls = images.map((i) => i.url).filter((u): u is string => Boolean(u));
+      const imageUrls = fix ? [] : images.map((i) => i.url).filter((u): u is string => Boolean(u));
       const res = await fetch('/api/playground/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ appId, prompt, imageUrls: imageUrls.length ? imageUrls : undefined, background: true }),
+        body: JSON.stringify({ appId, prompt, lastError, imageUrls: imageUrls.length ? imageUrls : undefined, background: true }),
       });
       const started = await res.json().catch(() => ({}));
       if (!res.ok || started.error) throw new Error(started.error || `The change didn't start (${res.status}). Try again.`);
@@ -67,10 +75,12 @@ export function ChangeAppPanel({ appId }: { appId: string }) {
         setNote({ tone: 'error', text: outcome.note });
         return;
       }
-      setText('');
-      setImages([]);
+      if (!fix) {
+        setText('');
+        setImages([]);
+      }
       setCanUndo(true);
-      setNote({ tone: 'ok', text: 'Updated.' });
+      setNote({ tone: 'ok', text: fix ? 'Fixed. It restarted with the fix.' : 'Updated.' });
       router.refresh();
     } catch (err) {
       setNote({ tone: 'error', text: err instanceof Error ? err.message : 'Something went wrong' });
@@ -97,6 +107,16 @@ export function ChangeAppPanel({ appId }: { appId: string }) {
 
   return (
     <>
+      {runtimeError && !working && (
+        <button
+          onClick={() => void submit(true)}
+          title={runtimeError.message}
+          className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-red-600 text-white hover:bg-red-500 transition-colors"
+        >
+          <Wrench className="w-3.5 h-3.5" />
+          Fix the error
+        </button>
+      )}
       <button
         onClick={() => setOpen((o) => !o)}
         className="flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-violet-700 dark:text-violet-300 bg-violet-500/10 hover:bg-violet-500/20 transition-colors"
