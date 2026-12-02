@@ -28,9 +28,18 @@ import {
 import { getModelPreferences } from '@/lib/ai/modelPreferences';
 
 export const runtime = 'nodejs';
-export const maxDuration = 120;
+// Long enough for a strong model to answer a big structured request (a pack of
+// rigged creatures on Gemini 4 Neon runs 1.5-2 minutes); 120 cut those off.
+export const maxDuration = 300;
 
-const MAX_OUTPUT_TOKENS = 4000;
+/** What a call gets when it doesn't ask. */
+const DEFAULT_OUTPUT_TOKENS = 4000;
+/**
+ * The most a call may ask for. Gemini counts thinking against this, so a large
+ * structured answer (a whole pack of designs) needs well past the default. The
+ * spend reservation uses the same number, so budgets hold for the bigger ask.
+ */
+const MAX_OUTPUT_TOKENS = 16000;
 const MAX_PROMPT_LENGTH = 16000;
 // The system instruction counts toward the reservation too, so it needs a ceiling of
 // its own. Without one there is no largest possible request, and nothing to check a
@@ -270,7 +279,7 @@ export async function POST(request: Request) {
     visitorKey,
     promptChars: (body.prompt?.length ?? 0) + (body.system?.length ?? 0),
     attachedImages: (body.imageUrl ? 1 : 0) + (body.imageData ? 1 : 0),
-    maxOutputTokens: Math.min(body.maxOutputTokens || MAX_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS),
+    maxOutputTokens: Math.min(body.maxOutputTokens || DEFAULT_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS),
     imagesOut: isImageMode ? 1 : 0,
   });
 
@@ -422,7 +431,7 @@ Isolated subject on a fully transparent background. No backdrop, scene, shadow, 
       contents: [{ role: 'user', parts }],
       config: {
         systemInstruction: body.system,
-        maxOutputTokens: Math.min(body.maxOutputTokens || MAX_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS),
+        maxOutputTokens: Math.min(body.maxOutputTokens || DEFAULT_OUTPUT_TOKENS, MAX_OUTPUT_TOKENS),
         responseMimeType: body.jsonSchema ? 'application/json' : undefined,
         // The schema type from the SDK isn't exported in a stable way, so we
         // accept any object and pass through; bad schemas will fail the call.
