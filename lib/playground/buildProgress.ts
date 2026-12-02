@@ -14,7 +14,13 @@ import { eq } from 'drizzle-orm'
  * outcome is written here, so a build reports to whoever checks, whenever they do.
  */
 
-export type BuildStep = { label: string; status: 'running' | 'done' | 'error'; at: number }
+export type BuildStep = {
+  label: string
+  status: 'running' | 'done' | 'error'
+  at: number
+  /** What Kan concluded during this step, in its own words: shown under it as its thinking. */
+  detail?: string
+}
 
 export type BuildProgress = {
   startedAt: number
@@ -51,6 +57,13 @@ export function buildTracker(appId: string) {
   return {
     step(label: string) {
       steps = advance(steps, label)
+      return write({ startedAt, steps })
+    },
+    /** Kan's reasoning for the step that's running now, shown under it in the trace. */
+    detail(text: string | null | undefined) {
+      const clean = text?.trim()
+      if (!clean || steps.length === 0) return Promise.resolve()
+      steps = steps.map((s, i) => (i === steps.length - 1 ? { ...s, detail: clean.slice(0, 600) } : s))
       return write({ startedAt, steps })
     },
     /** How it ended. Kept on the row until the next build starts. */

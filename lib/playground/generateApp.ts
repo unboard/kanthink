@@ -950,6 +950,14 @@ async function runGeneration(
         rationale: isIteration ? 'preflight unavailable' : 'first generation',
       };
 
+  // Kan's read on the ask, under the step that made it: this is the thinking the
+  // change drawer shows while the build runs.
+  await progress?.detail([
+    preflight.rationale && preflight.rationale !== 'preflight unavailable' && preflight.rationale !== 'first generation' ? preflight.rationale : '',
+    isIteration ? `Treating it as a ${preflight.editType} change.` : '',
+    preflight.requestedRemovals?.length ? `Removing: ${preflight.requestedRemovals.join(', ')}.` : '',
+  ].filter(Boolean).join(' '));
+
   // An app built before the contract existed has its requirements scattered through
   // a thread instead — and that thread is precisely what the builder cannot see all
   // of, which is the problem the contract solves. Left alone those apps would start
@@ -1142,8 +1150,16 @@ ${body.prompt}${imageNote}${iterationReminder}`;
   // Resolve which Gemini model to call. Validate against the allow-list so a bad
   // client param can't make us hit an unsupported endpoint. 'auto' is virtual —
   // resolveActiveModelId routes to Pro/Flash based on the preflight edit type.
-  const requestedModelId = body.modelId && PLAYGROUND_MODELS.some(m => m.id === currentModelId(body.modelId))
-    ? currentModelId(body.modelId)
+  //
+  // A request that names no model keeps the app on the one it has: its pinned
+  // choice, else whatever built it last. Falling straight to the default used to
+  // hand an app built by one model to another on the next change (the in-app
+  // "Change this app" sent no model), and a different model rewriting someone
+  // else's 80 KB file is exactly how a good app turns bad overnight.
+  const known = (id: string | null | undefined) => Boolean(id) && PLAYGROUND_MODELS.some(m => m.id === currentModelId(id));
+  const requestedModelId = known(body.modelId) ? currentModelId(body.modelId)
+    : known(app.modelId) ? currentModelId(app.modelId)
+    : known(app.lastModelId) ? currentModelId(app.lastModelId)
     : DEFAULT_PLAYGROUND_MODEL_ID;
   const activeModelId = requestedModelId === AUTO_MODEL_ID
     ? resolveActiveModelId(AUTO_MODEL_ID, preflight.editType, providers)
@@ -1433,6 +1449,7 @@ ${body.prompt}${imageNote}${iterationReminder}`;
   }
 
   await progress?.step('Checking and saving');
+  await progress?.detail(parsed.notes);
 
   // Persist the build onto the app row, and append the turn to the app's thread.
   const inputTokens = usage.promptTokenCount;

@@ -35,6 +35,13 @@ export const PRODUCT_UPDATE_KIND_LABELS: Record<ProductUpdateKind, string> = {
 
 export const PRODUCT_UPDATES: ProductUpdate[] = [
   {
+    id: 'change-app-drawer-thinking',
+    date: '2026-12-02',
+    kind: 'capability',
+    title: 'Change an app and watch Kan work it out',
+    body: 'Change this app opens a drawer over the app: the app’s thread, each step of the build with Kan’s reasoning under it, and the model it builds with. A change now stays on the model that built the app unless you pick another.',
+  },
+  {
     id: 'change-app-survives-phone',
     date: '2026-11-25',
     kind: 'fix',
