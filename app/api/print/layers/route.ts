@@ -142,7 +142,7 @@ export async function POST(request: Request) {
       }
       case 'type': {
         const idea = body.idea as { concept?: unknown; words?: unknown } | undefined
-        const concept = text(idea?.concept, 2000)
+        const concept = text(idea?.concept, 3000)
         const words = text(idea?.words, 400)
         if (!product || !concept || !words) return NextResponse.json({ error: 'Pick an idea first.' }, { status: 400 })
         result = await liveType(ctx, product.spec, { concept, words })

@@ -18,6 +18,7 @@ export async function geminiJson<T>(
   apiKey: string,
   parts: ({ text: string } | { inlineData: { mimeType: string; data: string } })[],
   schema: Schema,
+  temperature = 0.4,
 ): Promise<T> {
   const client = new GoogleGenAI({ apiKey })
   let lastError: unknown
@@ -26,7 +27,7 @@ export async function geminiJson<T>(
       const res = await client.models.generateContent({
         model,
         contents: [{ role: 'user', parts }],
-        config: { responseMimeType: 'application/json', responseSchema: schema, temperature: 0.4 },
+        config: { responseMimeType: 'application/json', responseSchema: schema, temperature },
       })
       const text = res.text ?? ''
       return JSON.parse(text) as T

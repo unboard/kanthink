@@ -109,16 +109,20 @@ const FLAT =
 // ---------------------------------------------------------------------------
 
 /**
- * Why ideas, and why four.
+ * Why ideas are written as production specs.
  *
- * Asked to "design a print-ready flyer for a small business", the model draws the
- * average of every flyer it has seen: centered serif, framed photo, ribbon banner. The
- * framing, an information-only brief, a stack of rules and a single sample all pull
- * toward that middle. So an art director first writes four concepts that are made to
- * differ — crafted, metaphor, typographic, wild card — each one visual idea rather than
- * a layout of facts, and each is drawn from a bare prompt: the idea, the words, the
- * shape, and one line about the trim. Range plus a person choosing is where the good
- * ones come from.
+ * Tested to the extremes on one brief: Nano Banana 3 at high thinking, at
+ * temperature 2, through generateContent, Nano Banana Pro and GPT Image all drew the
+ * same cozy-bakery template — cream paper, ribbon banner, wheat sprigs — from a plain
+ * request. Award framing and "total creative freedom" only made louder templates. The
+ * model isn't short of taste; it renders exactly what it is told, and an unspecific
+ * prompt is told "the average flyer". Scene prose ("a hyper-detailed macro photograph
+ * with prismatic light") fails the same way.
+ *
+ * What worked was a designer's spec: named typefaces with size, weight, case and
+ * placement; one dominant element; an exact crop that bleeds; two or three named
+ * colors; clichés banned by name. So a text model, at a creative temperature, writes
+ * four such specs that go in different directions, and each is drawn as written.
  */
 
 const IDEAS_SCHEMA: Schema = {
@@ -131,8 +135,8 @@ const IDEAS_SCHEMA: Schema = {
         type: Type.OBJECT,
         properties: {
           name: { type: Type.STRING, description: '2–4 words.' },
-          pitch: { type: Type.STRING, description: 'One short sentence a client would read.' },
-          image: { type: Type.STRING, description: 'The finished piece for an image model, 3–5 vivid sentences.' },
+          pitch: { type: Type.STRING, description: 'One short sentence a client would read, in plain words, no jargon.' },
+          image: { type: Type.STRING, description: 'The production spec: one dense paragraph.' },
         },
         required: ['name', 'pitch', 'image'],
       },
@@ -147,27 +151,36 @@ function shapeLine(spec: PrintSpec): string {
   return `a ${orientation} ${spec.name.toLowerCase()}, ${s.w.toFixed(2)} × ${s.h.toFixed(2)} in`
 }
 
+const SPEC_EXAMPLE = `Poster. A single cinnamon roll photographed from directly above, cropped so it bleeds off the right and bottom edges, filling 80% of the sheet, on raw unbleached butcher paper. Headline "Hearth & Crumb" in huge, tight, black Druk Condensed Super, all caps, stacked on three lines flush left, overlapping the roll; the letters print in multiply so the roll shows through. Tiny 9pt Söhne Mono details in the top-right corner: "Grand opening — Free cinnamon roll with every coffee — Saturday 7am–noon — 412 Elm Street". Palette: butcher-paper tan, ink black, cinnamon. Swiss-grid precision, nothing else on the page.`
+
 export async function ideas(ctx: LayerCtx, spec: PrintSpec, brief: string, avoid: string[] = []): Promise<{ ideas: Idea[]; cents: number }> {
   const r = await geminiJson<{ words: string; concepts: { name: string; pitch: string; image: string }[] }>(
     ctx.apiKey,
     [
       {
-        text: `You are a legendary graphic designer (think Paul Rand, Saul Bass, Sagmeister, Kenya Hara, the best of D&AD). A small business needs ${shapeLine(spec)}. Treat it as a poster: something people stop for.
+        text: `You are a senior designer at Pentagram writing production specs for ${shapeLine(spec)}.
 
-The request: ${brief}
+The client's request: ${brief}
 
-First decide the words: only facts from the request, as short lines (name, the offer, when, where, how to reach them). No slogans or taglines that weren't asked for.
+First decide the words: only facts from the request, as short lines (name, the offer, when, where, how to reach them), quoted exactly as they'll print. No slogans or taglines that weren't asked for.
 
-Then invent four concepts that are radically different from each other. Each is ONE big visual idea, not a layout of information:
-1. Crafted and direct — the subject, shot or drawn so beautifully it stops people.
-2. A visual metaphor or pun only this business could own.
-3. Typographic — the words themselves are the image.
-4. Wild card — something no small business would normally dare: surreal, huge scale, funny or strange. Still unmistakably about them.
-${avoid.length ? `\nThese were already shown; go somewhere else entirely: ${avoid.join('; ')}.\n` : ''}
-For each, "image" describes the finished piece for an image model: what we see, the composition, the medium and texture, the palette, the light, and how the type is drawn and where it sits. One line of the words is the headline, set big; the rest small.`,
+Then write 4 specs for 4 radically different directions. Each spec is one dense paragraph like this example, which shows the precision expected (don't reuse its idea):
+"""${SPEC_EXAMPLE}"""
+
+Every spec:
+- Typography leads. Name real typefaces; give size relative to the sheet, weight, case, tracking, alignment, and exactly where each line sits. Quote every word.
+- Ruthless hierarchy: one dominant element (the headline or the image); everything else small and quiet.
+- Specify the image precisely: subject, camera angle, light, crop and bleed — or the exact illustration or print technique. Never just "beautiful".
+- 2–3 colors, named.
+- No banners, ribbons, badges, seals, frames, borders, ornaments, sprigs, icons, scattered props, chalkboards, or vintage and rustic clichés.
+- Across the four: one led by photography, one by type alone, one by illustration or a print technique (risograph, screen print, cut paper, linocut…), and one a cautious client would find too bold. Each should still feel right for this business and the people it serves.
+${avoid.length ? `
+These directions were already shown; go somewhere else entirely: ${avoid.join('; ')}.
+` : ''}`,
       },
     ],
     IDEAS_SCHEMA,
+    1,
   )
   const words = (r.words ?? '').trim().slice(0, 400)
   const concepts = (r.concepts ?? []).filter((c) => c?.image).slice(0, 4)
@@ -177,13 +190,13 @@ For each, "image" describes the finished piece for an image model: what we see, 
     concepts.map(async (c): Promise<(Idea & { cents: number }) | null> => {
       try {
         const out = await nb3(ctx.apiKey, {
-          input: `${c.image}\n\nThe only words on it: ${words}. Spell them exactly.\n${marginLine(spec, aspect)}`,
-          response_format: { type: 'image', aspect_ratio: aspect, image_size: '1K', mime_type: 'image/jpeg' },
+          input: `${c.image}\n\nSpell every word exactly as quoted; no other text.\n${marginLine(spec, aspect)}`,
+          response_format: { type: 'image', aspect_ratio: aspect, image_size: '2K', mime_type: 'image/jpeg' },
         })
         const img = out.images[0]
         if (!img) return null
         const stored = await storeImage(img.data, ctx.userId, 'pages')
-        return { id: nanoid(8), name: c.name.slice(0, 40), pitch: String(c.pitch ?? '').slice(0, 200), concept: c.image.slice(0, 2000), words, url: stored.url, width: stored.width, height: stored.height, cents: out.cents }
+        return { id: nanoid(8), name: c.name.slice(0, 40), pitch: String(c.pitch ?? '').slice(0, 200), concept: c.image.slice(0, 3000), words, url: stored.url, width: stored.width, height: stored.height, cents: out.cents }
       } catch {
         return null
       }
@@ -250,7 +263,7 @@ async function planLayers(apiKey: string, design: Buffer): Promise<PlannedLayer[
 }
 
 /**
- * The chosen idea, made real: upscaled to 2K and split into layers, in parallel.
+ * The chosen idea, made real: split into layers (and, for a 1K idea, upscaled to 2K in parallel).
  *
  * The split runs on the 1K original with minimal thinking (about 30 s; a 2K split
  * with high thinking took 2–3 minutes). It is used for *where* each piece is — its
@@ -265,11 +278,17 @@ export async function develop(ctx: LayerCtx, ideaUrl: string, spec: PrintSpec) {
   const { width: lw, height: lh } = await dimensions(lo)
   const aspect = nearestNb3Ratio(lw / lh)
 
-  const upscaleCall = nb3(ctx.apiKey, {
-    input: [imagePart(loJpeg, 'image/jpeg')],
-    generation_config: { image_config: { task: 'upscale' } },
-    response_format: { type: 'image', image_size: '2K', mime_type: 'image/png' },
-  })
+  // Ideas are drawn at 2K now; older ones at 1K still get sharpened first.
+  const upscaleCall: Promise<{ images: { data: Buffer }[]; cents: number }> =
+    Math.max(lw, lh) >= 1500
+      ? Promise.resolve({ images: [], cents: 0 })
+      : nb3(ctx.apiKey, {
+          input: [imagePart(loJpeg, 'image/jpeg')],
+          generation_config: { image_config: { task: 'upscale' } },
+          response_format: { type: 'image', image_size: '2K', mime_type: 'image/png' },
+        })
+  // The split only has to say where each piece is, so it works from a 1K copy.
+  const splitIn = await sharp(lo).resize({ width: 1100, height: 1100, fit: 'inside' }).jpeg({ quality: 92 }).toBuffer()
   const splitCall = (async () => {
     const plan = await planLayers(ctx.apiKey, lo)
     const prompt = [
@@ -279,7 +298,7 @@ export async function develop(ctx: LayerCtx, ideaUrl: string, spec: PrintSpec) {
       'Return the layers in this order, one image per layer. Each layer after layer 0 holds only its element, on a transparent background.',
     ].join('\n')
     const r = await nb3(ctx.apiKey, {
-      input: [imagePart(loJpeg, 'image/jpeg'), { type: 'text', text: prompt }],
+      input: [imagePart(splitIn, 'image/jpeg'), { type: 'text', text: prompt }],
       generation_config: { thinking_level: 'minimal' },
       response_format: { type: 'image', aspect_ratio: aspect, image_size: '1K', mime_type: 'image/png' },
     })

@@ -165,7 +165,7 @@ function StartView({
   const think = async (more = false) => {
     const text = more && ideas ? ideas.brief : brief.trim() || product.sampleIdeas[0]
     const key = more && ideas ? ideas.productKey : productKey
-    setBusy({ label: more ? 'Four more ideas…' : 'Coming up with four ideas…', hint: 'about 30 s', at: Date.now() })
+    setBusy({ label: more ? 'Four more directions…' : 'Writing four directions and drawing them…', hint: 'about a minute', at: Date.now() })
     try {
       const r = await api<{ ideas: Idea[]; cents: number }>('/api/print/layers', {
         method: 'POST',
@@ -583,7 +583,7 @@ function ProjectView({
     const p = projectRef.current
     if (!p.rawUrl) return
     const r = await call<{ layers: Layer[]; width: number; height: number; rawUrl: string; flatUrl: string; cents: number }>(
-      'Sharpening it and pulling it apart into layers…',
+      'Pulling it apart into layers…',
       'about 40 s',
       { op: 'develop', productKey: p.productKey, ideaUrl: p.rawUrl },
     )
@@ -975,7 +975,7 @@ function ProjectView({
             {project.mode === 'layers' && layers.length === 0 && (
               <div className="text-[14px] leading-relaxed" style={{ color: 'var(--ink-2)' }}>
                 {busy ? (
-                  <>Nano Banana 3 is sharpening this idea to print size and separating the background, the picture and the words into their own layers, each in its exact place.</>
+                  <>Nano Banana 3 is separating the background, the picture and the words into their own layers, each in its exact place.</>
                 ) : (
                   <>
                     <p>This design is still one flat picture.</p>
