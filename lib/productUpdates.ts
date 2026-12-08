@@ -35,6 +35,13 @@ export const PRODUCT_UPDATE_KIND_LABELS: Record<ProductUpdateKind, string> = {
 
 export const PRODUCT_UPDATES: ProductUpdate[] = [
   {
+    id: 'print-canvas',
+    date: '2026-12-08',
+    kind: 'capability',
+    title: 'Canvas: an infinite board for making print art',
+    body: 'Print studio → Canvas is a blank board where you make images, drop in your logo or photos and use them as references, then change, lift a thing off, paint over a part, split into layers, cut out, upscale to 8K or turn into live-type SVG. Every result lands next to what it came from, and several can draw at once.',
+  },
+  {
     id: 'print-layers-nano-banana-3',
     date: '2026-12-08',
     kind: 'capability',

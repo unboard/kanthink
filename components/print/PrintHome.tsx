@@ -82,6 +82,9 @@ export function PrintHome() {
         <Link href="/print/orders" className="inline-flex h-9 px-3.5 rounded-lg text-[14px] items-center border" style={{ borderColor: 'var(--line)', color: 'var(--ink-2)' }} title="Orders and their shared proof pages">
           Orders
         </Link>
+        <Link href="/print/canvas" className="inline-flex h-9 px-3.5 rounded-lg text-[14px] items-center border" style={{ borderColor: 'var(--magenta)', color: 'var(--ink)' }} title="An infinite board for making anything with Nano Banana 3">
+          Canvas
+        </Link>
         <Link href="/print/layers" className="hidden sm:inline-flex h-9 px-3.5 rounded-lg text-[14px] items-center border" style={{ borderColor: 'var(--line)', color: 'var(--ink-2)' }} title="Design in layers with Nano Banana 3: change one piece without touching the rest">
           Layers
         </Link>

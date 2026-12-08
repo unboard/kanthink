@@ -7,7 +7,7 @@ import type { FracBox, Idea, Layer, LayerKind } from '../layers'
 import { cropToSheet, dimensions, fetchOwnImage, printJpeg, storeImage } from './images'
 import { prepareEdit, restoreEdit } from './draw'
 import { geminiJson } from './understand'
-import { Nb3Error, imagePart, nb3, nearestNb3Ratio, ratioOf } from './nb3'
+import { Nb3Error, imagePart, nb3, nearestNb3Ratio, ratioOf, type Nb3Part, type Nb3Result } from './nb3'
 
 /**
  * The work behind Layers (see lib/print/layers.ts). Every operation is one Nano Banana 3
@@ -153,10 +153,32 @@ function shapeLine(spec: PrintSpec): string {
 
 const SPEC_EXAMPLE = `Poster. A single cinnamon roll photographed from directly above, cropped so it bleeds off the right and bottom edges, filling 80% of the sheet, on raw unbleached butcher paper. Headline "Hearth & Crumb" in huge, tight, black Druk Condensed Super, all caps, stacked on three lines flush left, overlapping the roll; the letters print in multiply so the roll shows through. Tiny 9pt Söhne Mono details in the top-right corner: "Grand opening — Free cinnamon roll with every coffee — Saturday 7am–noon — 412 Elm Street". Palette: butcher-paper tan, ink black, cinnamon. Swiss-grid precision, nothing else on the page.`
 
-export async function ideas(ctx: LayerCtx, spec: PrintSpec, brief: string, avoid: string[] = []): Promise<{ ideas: Idea[]; cents: number }> {
+/** Something of the client's to build the ideas from: their logo, their product, their place. */
+export interface Reference {
+  kind: 'logo' | 'product' | 'photo'
+  data: Buffer
+  mime: string
+}
+
+const REF_LABEL = { logo: 'their logo', product: 'their product', photo: 'a photo of theirs' }
+const REF_RULE = {
+  logo: 'use this exact logo as given — place it, never redraw or restyle it',
+  product: 'show this exact product, true to its shape, color and label',
+  photo: 'feature this real photo of theirs (it may be cropped, toned or cut out, but it is their real place or people)',
+}
+
+export async function ideas(ctx: LayerCtx, spec: PrintSpec, brief: string, avoid: string[] = [], refs: Reference[] = []): Promise<{ ideas: Idea[]; cents: number }> {
+  const refsForWriter = refs.flatMap((r, i) => [{ text: `Image ${i + 1} (${REF_LABEL[r.kind]}):` }, { inlineData: { mimeType: r.mime, data: r.data.toString('base64') } }])
+  const refsForDrawing: Nb3Part[] = refs.flatMap((r, i): Nb3Part[] => [{ type: 'text', text: `Image ${i + 1} (${REF_LABEL[r.kind]}):` }, imagePart(r.data, r.mime)])
+  const refBrief = refs.length
+    ? `
+
+The client attached ${refs.length} image${refs.length > 1 ? 's' : ''}, shown above. Every spec must use ${refs.map((r, i) => `Image ${i + 1} (${REF_RULE[r.kind]})`).join('; ')}. Refer to them as "Image 1", "Image 2"… and design around them.`
+    : ''
   const r = await geminiJson<{ words: string; concepts: { name: string; pitch: string; image: string }[] }>(
     ctx.apiKey,
     [
+      ...refsForWriter,
       {
         text: `You are a senior designer at Pentagram writing production specs for ${shapeLine(spec)}.
 
@@ -176,7 +198,7 @@ Every spec:
 - Across the four: one led by photography, one by type alone, one by illustration or a print technique (risograph, screen print, cut paper, linocut…), and one a cautious client would find too bold. Each should still feel right for this business and the people it serves.
 ${avoid.length ? `
 These directions were already shown; go somewhere else entirely: ${avoid.join('; ')}.
-` : ''}`,
+` : ''}${refBrief}`,
       },
     ],
     IDEAS_SCHEMA,
@@ -190,7 +212,10 @@ These directions were already shown; go somewhere else entirely: ${avoid.join(';
     concepts.map(async (c): Promise<(Idea & { cents: number }) | null> => {
       try {
         const out = await nb3(ctx.apiKey, {
-          input: `${c.image}\n\nSpell every word exactly as quoted; no other text.\n${marginLine(spec, aspect)}`,
+          input: [
+            ...refsForDrawing,
+            { type: 'text', text: `${c.image}\n\nSpell every word exactly as quoted; no other text.\n${marginLine(spec, aspect)}` },
+          ],
           response_format: { type: 'image', aspect_ratio: aspect, image_size: '2K', mime_type: 'image/jpeg' },
         })
         const img = out.images[0]
@@ -243,7 +268,7 @@ List the foreground elements they'd want to change or move on their own, from bo
 - A logo or brand mark drawn as a graphic is "mark". A brand name set in plain type is words.
 - A photo or illustration that sits on the page as an object is "image". A scene that fills the whole page is the background: don't list it. Frames, panels, textures and ornaments are background too.`
 
-async function planLayers(apiKey: string, design: Buffer): Promise<PlannedLayer[]> {
+export async function planLayers(apiKey: string, design: Buffer): Promise<PlannedLayer[]> {
   const small = await sharp(design).resize({ width: 1024, height: 1024, fit: 'inside' }).jpeg({ quality: 88 }).toBuffer()
   try {
     const r = await geminiJson<{ layers: PlannedLayer[] }>(
@@ -322,7 +347,7 @@ export async function develop(ctx: LayerCtx, ideaUrl: string, spec: PrintSpec) {
 
   const union = new Uint8Array(N)
   for (const a of fgAlpha) for (let i = 0; i < N; i++) if (a[i] > union[i]) union[i] = a[i]
-  const soft = await sharp(Buffer.from(union.buffer), { raw: { width: W, height: H, channels: 1 } }).blur(3).raw().toBuffer()
+  const soft = await sharp(Buffer.from(union.buffer), { raw: { width: W, height: H, channels: 1 } }).blur(3).extractChannel(0).raw().toBuffer()
   const bgOut = Buffer.alloc(N * 3)
   for (let i = 0, j = 0; i < N; i++, j += 3) {
     const w = Math.min(1, Math.max(soft[i], union[i]) / 96)
@@ -830,6 +855,10 @@ export async function liveType(ctx: LayerCtx, spec: PrintSpec, idea: Pick<Idea, 
     generation_config: { image_config: { task: 'svg_layering' }, thinking_level: 'medium' },
     response_format: { type: 'image', aspect_ratio: aspect, image_size: '2K' },
   })
+  return { ...(await finishSvg(r)), cents: r.cents }
+}
+
+async function finishSvg(r: { images: { data: Buffer; mime: string }[] }): Promise<{ svg: string; width: number; height: number }> {
   const svgPart = r.images.find((i) => i.mime.includes('svg'))
   if (!svgPart) throw new Nb3Error('Nano Banana 3 didn’t return an SVG this time. Try again.')
   let svg = sanitizeSvg(svgPart.data.toString('utf8'))
@@ -840,5 +869,291 @@ export async function liveType(ctx: LayerCtx, spec: PrintSpec, idea: Pick<Idea, 
   }
   svg = await slimRasters(await inlineFonts(svg))
   const vb = /viewBox="\s*[\d.-]+[\s,]+[\d.-]+[\s,]+([\d.]+)[\s,]+([\d.]+)/i.exec(svg)
-  return { svg, width: vb ? Number(vb[1]) : 1000, height: vb ? Number(vb[2]) : 1000, cents: r.cents }
+  return { svg, width: vb ? Number(vb[1]) : 1000, height: vb ? Number(vb[2]) : 1000 }
+}
+
+// ---------------------------------------------------------------------------
+// Modes: lift, paint, talk, live type
+//
+// Each is one documented Nano Banana 3 capability, used on a design that stays whole
+// until you point at part of it — the opposite of splitting everything up front.
+// ---------------------------------------------------------------------------
+
+/** The chosen idea cropped to the sheet, as a single background layer. Nothing is split yet. */
+export async function begin(ctx: LayerCtx, ideaUrl: string, spec: PrintSpec) {
+  const raw = await fetchOwnImage(ideaUrl)
+  const sheet = await cropToSheet(raw, spec)
+  const stored = sheet.cropped ? await storeImage(await printJpeg(sheet.buffer), ctx.userId, 'pages') : { url: ideaUrl }
+  const background: Layer = { id: nanoid(8), name: 'Design', kind: 'background', url: stored.url, box: { x: 0, y: 0, w: 1, h: 1 }, edits: 0 }
+  return { layers: [background], width: sheet.width, height: sheet.height, flatUrl: stored.url, cents: 0 }
+}
+
+const NAME_SCHEMA: Schema = {
+  type: Type.OBJECT,
+  properties: {
+    nothing: { type: Type.BOOLEAN, description: 'True if the circle is on plain background — a surface, sky, a flat color, empty space — with no distinct thing to pick up.' },
+    name: { type: Type.STRING },
+    kind: { type: Type.STRING, enum: ['image', 'words', 'mark'] },
+    whole: { type: Type.STRING },
+    box_2d: { type: Type.ARRAY, items: { type: Type.INTEGER }, description: '[ymin, xmin, ymax, xmax] of that whole thing, 0–1000, including its shadow.' },
+  },
+  required: ['nothing', 'name', 'kind', 'whole', 'box_2d'],
+}
+
+/**
+ * Tap to lift. The model is shown the design twice — clean, and with a red ring where
+ * the person tapped, the documented way to point at something — and asked for the
+ * design with that whole thing removed and the space filled in. The piece is then
+ * whatever changed around the tap: its outline is measured, not drawn, so it lines up
+ * exactly, keeps its own pixels, and brings its shadow along. (Asking for a cut-out as
+ * well was tried: the two calls disagreed about what the thing was, and the cut-out
+ * sat a few pixels off, leaving ghosts.)
+ */
+export async function lift(ctx: LayerCtx, backgroundUrl: string, point: { x: number; y: number }, sheet: { width: number; height: number }) {
+  const src = await fetchOwnImage(backgroundUrl)
+  const W = sheet.width
+  const H = sheet.height
+  const design = await sharp(src).resize(W, H, { fit: 'fill' }).removeAlpha().png().toBuffer()
+  const ringR = Math.round(Math.min(W, H) * 0.045)
+  const ring = Buffer.from(
+    `<svg width="${W}" height="${H}"><circle cx="${Math.round(point.x * W)}" cy="${Math.round(point.y * H)}" r="${ringR}" fill="none" stroke="#ff0000" stroke-width="${Math.max(4, Math.round(W / 160))}"/></svg>`,
+  )
+  const clean = await sharp(design).jpeg({ quality: 92 }).toBuffer()
+  const marked = await sharp(design).composite([{ input: ring }]).jpeg({ quality: 92 }).toBuffer()
+
+  // Name it first: the whole thing the tap is on, as a person would pick it up.
+  const named = await geminiJson<{ nothing: boolean; name: string; kind: 'image' | 'words' | 'mark'; whole: string; box_2d?: number[] }>(
+    ctx.apiKey,
+    [
+      { inlineData: { mimeType: 'image/jpeg', data: (await sharp(marked).resize({ width: 900 }).jpeg().toBuffer()).toString('base64') } },
+      {
+        text: 'Someone tapped inside the red circle to pick up one thing in this design. What whole thing did they mean — the complete object as a person would pick it up (a cup with its saucer and contents, not the coffee; a whole line or block of text, not one word)? name: 1–3 plain words. whole: one sentence describing exactly that thing and where it is. kind: words for text, mark for a logo, image for anything else. Never the whole photo or the whole page: if the circle sits on plain background with no distinct thing, set nothing to true.',
+      },
+    ],
+    NAME_SCHEMA,
+  ).catch(() => ({ nothing: false, name: 'Piece', kind: 'image' as const, whole: 'the thing circled in red', box_2d: undefined as number[] | undefined }))
+  if (named.nothing) throw new Nb3Error('That’s the page itself. Tap right on a thing — a picture, a word, the logo.', 422)
+  const what = named.whole || named.name
+
+  const filled = await nb3(ctx.apiKey, {
+    input: [
+      { type: 'text', text: 'Image 1 (clean):' },
+      imagePart(clean, 'image/jpeg'),
+      { type: 'text', text: 'Image 2 (one thing circled in red):' },
+      imagePart(marked, 'image/jpeg'),
+      {
+        type: 'text',
+        text: `Return Image 1 with this removed: ${what} (circled in Image 2) — the whole thing, with its shadow. Fill the space it leaves naturally, continuing what is around and behind it. Leave no trace: no outline, no faint copy, no pale patch. Everything else stays exactly as it is, pixel for pixel. No red circle.`,
+      },
+    ],
+    generation_config: { thinking_level: 'medium' },
+    response_format: { type: 'image', aspect_ratio: nearestNb3Ratio(W / H), image_size: '2K', mime_type: 'image/png', background: 'opaque' },
+  }, undefined, { stallMs: 120_000 })
+  const fillImg = filled.images[0]
+  if (!fillImg) throw new Nb3Error('Couldn’t lift that. Try again.')
+
+  const N = W * H
+  const D = new Uint8Array(await sharp(design).raw().toBuffer())
+  const F = new Uint8Array(await sharp(fillImg.data).resize(W, H, { fit: 'fill' }).removeAlpha().raw().toBuffer())
+  const diff = new Uint8Array(N)
+  for (let i = 0, j = 0; i < N; i++, j += 3) diff[i] = Math.max(Math.abs(D[j] - F[j]), Math.abs(D[j + 1] - F[j + 1]), Math.abs(D[j + 2] - F[j + 2]))
+
+  // Group what changed into regions — letters of a line merge, specks don't — at a
+  // quarter size, and keep the region under the tap.
+  const q = 4
+  const w4 = Math.ceil(W / q)
+  const h4 = Math.ceil(H / q)
+  const changed = new Uint8Array(N)
+  for (let i = 0; i < N; i++) changed[i] = diff[i] > 28 ? 255 : 0
+  const merged = new Uint8Array(
+    await sharp(Buffer.from(changed.buffer), { raw: { width: W, height: H, channels: 1 } })
+      .resize(w4, h4, { fit: 'fill' })
+      // Words merge across the gaps between them; pictures only across hairlines.
+      .blur(Math.max(1, w4 * (named.kind === 'words' ? 0.018 : 0.006)))
+      .threshold(named.kind === 'words' ? 20 : 36)
+      .extractChannel(0)
+      .raw()
+      .toBuffer(),
+  )
+  if (merged.length !== w4 * h4) throw new Nb3Error('Couldn’t measure that piece. Try again.')
+  const tx = Math.min(w4 - 1, Math.round((point.x * W) / q))
+  const ty = Math.min(h4 - 1, Math.round((point.y * H) / q))
+  const reach = Math.round((ringR * 1.6) / q)
+  let seed = -1
+  let best = Infinity
+  for (let y = Math.max(0, ty - reach); y <= Math.min(h4 - 1, ty + reach); y++) {
+    for (let x = Math.max(0, tx - reach); x <= Math.min(w4 - 1, tx + reach); x++) {
+      const dd = (x - tx) ** 2 + (y - ty) ** 2
+      if (merged[y * w4 + x] && dd < best && dd <= reach * reach) {
+        best = dd
+        seed = y * w4 + x
+      }
+    }
+  }
+  if (seed < 0) throw new Nb3Error('Nano Banana 3 didn’t take anything off there. Try again, or tap right in the middle of it.')
+  // The fill sometimes nudges things it wasn't asked about; only changes inside the
+  // named thing's box (with a margin) count as the piece.
+  const b = named.box_2d && named.box_2d.length === 4 ? named.box_2d.map((v) => Math.max(0, Math.min(1000, Number(v) || 0)) / 1000) : null
+  const m = 0.012
+  const inBox = b && b[2] > b[0] && b[3] > b[1]
+    ? (k: number) => {
+        const x = (k % w4) / w4
+        const y = Math.floor(k / w4) / h4
+        return x >= b[1] - m && x <= b[3] + m && y >= b[0] - m && y <= b[2] + m
+      }
+    : () => true
+  const region = new Uint8Array(w4 * h4)
+  const stack = [seed]
+  region[seed] = 255
+  while (stack.length) {
+    const k = stack.pop()!
+    const x = k % w4
+    const y = (k - x) / w4
+    for (const n of [x > 0 ? k - 1 : -1, x < w4 - 1 ? k + 1 : -1, y > 0 ? k - w4 : -1, y < h4 - 1 ? k + w4 : -1]) {
+      if (n >= 0 && merged[n] && !region[n] && inBox(n)) {
+        region[n] = 255
+        stack.push(n)
+      }
+    }
+  }
+  const near = await sharp(Buffer.from(region.buffer), { raw: { width: w4, height: h4, channels: 1 } }).resize(W, H, { fit: 'fill' }).blur(2).extractChannel(0).raw().toBuffer()
+
+  // A texture the fill redrew (marble, paper grain) differs in scattered specks; the
+  // piece itself differs solidly. Keep only the solid part, with a hair of soft edge.
+  const solid = new Uint8Array(
+    await sharp(Buffer.from(changed.buffer), { raw: { width: W, height: H, channels: 1 } }).blur(1.5).threshold(150).blur(1).threshold(25).extractChannel(0).raw().toBuffer(),
+  )
+  const alpha = new Uint8Array(N)
+  let count = 0
+  for (let i = 0; i < N; i++) {
+    if (near[i] < 40 || !solid[i]) continue
+    alpha[i] = Math.min(255, Math.max(0, (diff[i] - 12) * 8))
+    if (alpha[i] >= ALPHA_EMPTY) count++
+  }
+  // Close the holes where the piece matched what's behind it (a white saucer on pale
+  // marble barely differs from the fill), so it lifts solid.
+  const holes = new Uint8Array(N)
+  for (let i = 0; i < N; i++) holes[i] = alpha[i] >= ALPHA_EMPTY ? 255 : 0
+  const closed = await sharp(Buffer.from(holes.buffer), { raw: { width: W, height: H, channels: 1 } }).blur(Math.max(2, W / 300)).threshold(110).extractChannel(0).raw().toBuffer()
+  for (let i = 0; i < N; i++) if (closed[i] && near[i] >= 40 && alpha[i] < 255) alpha[i] = Math.max(alpha[i], holes[i] ? alpha[i] : 255)
+  count = 0
+  for (let i = 0; i < N; i++) if (alpha[i] >= ALPHA_EMPTY) count++
+  if (count < 400) throw new Nb3Error('Couldn’t find a separate thing there. Tap right on it.')
+  if (count > N * 0.6) throw new Nb3Error('That came off as nearly the whole page. Tap right on one thing.')
+  const rgba = Buffer.alloc(N * 4)
+  for (let i = 0, j = 0, p = 0; i < N; i++, j += 3, p += 4) {
+    if (alpha[i] < ALPHA_EMPTY) continue
+    rgba[p] = D[j]
+    rgba[p + 1] = D[j + 1]
+    rgba[p + 2] = D[j + 2]
+    rgba[p + 3] = alpha[i]
+  }
+  const piece = await trimToLayer(await sharp(rgba, { raw: { width: W, height: H, channels: 4 } }).png().toBuffer(), W, H, ctx.userId)
+  if (!piece) throw new Nb3Error('Couldn’t find a separate thing there. Tap right on it.')
+
+  // New background: the filled-in page over the lifted region, the design itself
+  // everywhere else — so nothing away from the tap can change.
+  const bg = Buffer.alloc(N * 3)
+  for (let i = 0, j = 0; i < N; i++, j += 3) {
+    const w = near[i] / 255
+    bg[j] = D[j] + (F[j] - D[j]) * w
+    bg[j + 1] = D[j + 1] + (F[j + 1] - D[j + 1]) * w
+    bg[j + 2] = D[j + 2] + (F[j + 2] - D[j + 2]) * w
+  }
+  const bgUrl = (await storeImage(await printJpeg(await sharp(bg, { raw: { width: W, height: H, channels: 3 } }).png().toBuffer()), ctx.userId, 'assets')).url
+  const layer: Layer = { id: nanoid(8), name: named.name.slice(0, 40) || 'Piece', kind: named.kind, url: piece.url, box: piece.box, edits: 0 }
+  return { layer, backgroundUrl: bgUrl, cents: filled.cents }
+}
+
+/**
+ * Paint to change: Nano Banana 3's hard mask. White in the mask may change, black may
+ * not. The model honors it, and the result is composited through the same mask again
+ * anyway, so outside the painted area the design is the same pixels, guaranteed.
+ */
+export async function paint(ctx: LayerCtx, backgroundUrl: string, mask: Buffer, instruction: string, sheet: { width: number; height: number }) {
+  const src = await fetchOwnImage(backgroundUrl)
+  // The model's base image must sit between 512 px and its 2K budget.
+  const scale = Math.min(1, 2048 / Math.max(sheet.width, sheet.height))
+  const w = Math.round(sheet.width * scale)
+  const h = Math.round(sheet.height * scale)
+  const base = await sharp(src).resize(w, h, { fit: 'fill' }).removeAlpha().png().toBuffer()
+  const m = await sharp(mask).resize(w, h, { fit: 'fill' }).greyscale().threshold(128).png().toBuffer()
+  const r = await nb3(ctx.apiKey, {
+    input: [
+      { type: 'image', mime_type: 'image/png', data: base.toString('base64'), annotations: [{ type: 'image_metadata', reference_type: 'base_image' }] },
+      { type: 'image', mime_type: 'image/png', data: m.toString('base64'), annotations: [{ type: 'image_metadata', reference_type: 'mask' }] },
+      { type: 'text', text: `${instruction}\n\nChange only the masked area; make it sit naturally in the rest of the design, matching its light, color and style.` },
+    ],
+    response_modalities: ['text', 'image'],
+    generation_config: { thinking_level: 'medium' },
+    response_format: { type: 'image', image_size: '2K', mime_type: 'image/png' },
+  }, undefined, { stallMs: 120_000 })
+  const out = r.images[0]
+  if (!out) throw new Nb3Error(r.text ? `Nano Banana 3 didn’t paint: ${r.text.slice(0, 160)}` : 'Nano Banana 3 returned nothing. Try again.')
+  const W = sheet.width
+  const H = sheet.height
+  const original = await sharp(src).resize(W, H, { fit: 'fill' }).removeAlpha().raw().toBuffer()
+  const painted = await sharp(out.data).resize(W, H, { fit: 'fill' }).removeAlpha().raw().toBuffer()
+  const feather = await sharp(mask).resize(W, H, { fit: 'fill' }).greyscale().threshold(128).blur(2).extractChannel(0).raw().toBuffer()
+  const res = Buffer.alloc(W * H * 3)
+  for (let i = 0, j = 0; i < W * H; i++, j += 3) {
+    const a = feather[i] / 255
+    res[j] = original[j] + (painted[j] - original[j]) * a
+    res[j + 1] = original[j + 1] + (painted[j + 1] - original[j + 1]) * a
+    res[j + 2] = original[j + 2] + (painted[j + 2] - original[j + 2]) * a
+  }
+  const url = (await storeImage(await printJpeg(await sharp(res, { raw: { width: W, height: H, channels: 3 } }).png().toBuffer()), ctx.userId, 'assets')).url
+  return { url, cents: r.cents }
+}
+
+/**
+ * Talk: a conversation with the design. Each turn continues the last through
+ * `previous_interaction_id`, so the model still has the image and every earlier
+ * request and the design doesn't drift turn by turn. If the chain can't be continued
+ * (it expired, or the design was changed some other way), the current design is sent
+ * fresh and a new chain starts.
+ */
+export async function talk(
+  ctx: LayerCtx,
+  args: { layers: Layer[]; sheet: { width: number; height: number }; previousId: string | null; instruction: string },
+) {
+  const { sheet } = args
+  const aspect = nearestNb3Ratio(sheet.width / sheet.height)
+  const text = `${args.instruction}\n\nChange only what this asks for. Keep every other element of the design exactly as it is.`
+  const fmt = { type: 'image' as const, aspect_ratio: aspect, image_size: '2K' as const, mime_type: 'image/jpeg' as const }
+  let r: Nb3Result | null = null
+  let continued = false
+  if (args.previousId) {
+    r = await nb3(ctx.apiKey, { input: text, previous_interaction_id: args.previousId, response_format: fmt }).catch(() => null)
+    continued = !!r?.images[0]
+  }
+  if (!continued) {
+    const flat = await flattenLayers(args.layers, sheet.width, sheet.height)
+    const input = await sharp(flat).resize({ width: 2048, height: 2048, fit: 'inside' }).jpeg({ quality: 93 }).toBuffer()
+    r = await nb3(ctx.apiKey, { input: [imagePart(input, 'image/jpeg'), { type: 'text', text }], response_format: fmt })
+  }
+  const img = r?.images[0]
+  if (!r || !img) throw new Nb3Error(r?.text ? `Nano Banana 3 said: ${r.text.slice(0, 200)}` : 'Nano Banana 3 returned nothing. Try again.')
+  const fitted = await sharp(img.data).resize(sheet.width, sheet.height, { fit: 'cover' }).png().toBuffer()
+  const url = (await storeImage(await printJpeg(fitted), ctx.userId, 'pages')).url
+  return { url, id: r.id, continued, cents: r.cents }
+}
+
+/** Live type from a finished design: Nano Banana 3 rebuilds it as SVG with every word as real text. */
+export async function retype(ctx: LayerCtx, layers: Layer[], sheet: { width: number; height: number }) {
+  const flat = await flattenLayers(layers, sheet.width, sheet.height)
+  const input = await sharp(flat).resize({ width: 2048, height: 2048, fit: 'inside' }).jpeg({ quality: 93 }).toBuffer()
+  const r = await nb3(ctx.apiKey, {
+    input: [
+      imagePart(input, 'image/jpeg'),
+      {
+        type: 'text',
+        text: 'Recreate this design exactly as layered SVG. Photos and illustrations as embedded images, shapes as vector, and every line of text as live <text> in the closest Google Font, same size, weight, color and position.',
+      },
+    ],
+    response_modalities: ['text', 'image'],
+    generation_config: { image_config: { task: 'svg_layering' }, thinking_level: 'medium' },
+    response_format: { type: 'image', aspect_ratio: nearestNb3Ratio(sheet.width / sheet.height), image_size: '2K' },
+  })
+  return { ...(await finishSvg(r)), cents: r.cents }
 }

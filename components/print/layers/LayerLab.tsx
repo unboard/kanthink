@@ -161,6 +161,24 @@ function StartView({
   const product = catalogProduct(productKey)!
 
   const [ideas, setIdeas] = useState<{ brief: string; productKey: string; list: Idea[] } | null>(null)
+  const [refs, setRefs] = useState<Ref[]>([])
+  const fileRef = useRef<HTMLInputElement>(null)
+
+  const addFiles = async (files: FileList | null) => {
+    if (!files) return
+    const room = 4 - refs.length
+    const added: Ref[] = []
+    for (const f of Array.from(files).slice(0, room)) {
+      if (!f.type.startsWith('image/')) continue
+      try {
+        const data = await shrinkImage(f, 1024)
+        added.push({ id: shortId(), kind: refs.length + added.length === 0 && f.type === 'image/png' ? 'logo' : 'product', data })
+      } catch {
+        notify(`Couldn’t read ${f.name}.`)
+      }
+    }
+    setRefs((r) => [...r, ...added].slice(0, 4))
+  }
 
   const think = async (more = false) => {
     const text = more && ideas ? ideas.brief : brief.trim() || product.sampleIdeas[0]
@@ -169,7 +187,7 @@ function StartView({
     try {
       const r = await api<{ ideas: Idea[]; cents: number }>('/api/print/layers', {
         method: 'POST',
-        json: { op: 'ideas', productKey: key, brief: text, avoid: more && ideas ? ideas.list.map((i) => i.name) : [] },
+        json: { op: 'ideas', productKey: key, brief: text, avoid: more && ideas ? ideas.list.map((i) => i.name) : [], refs: refs.map((r) => ({ kind: r.kind, data: r.data })) },
       })
       setIdeas({ brief: text, productKey: key, list: more && ideas ? [...r.ideas, ...ideas.list] : r.ideas })
     } catch (err) {
@@ -268,6 +286,50 @@ function StartView({
                   className="w-full resize-none bg-transparent outline-none text-[15px] leading-relaxed px-1"
                   style={{ color: 'var(--ink)' }}
                 />
+                <div className="flex flex-wrap items-center gap-2 mt-2">
+                  {refs.map((r) => (
+                    <div key={r.id} className="flex items-center gap-1.5 rounded-lg border pl-1 pr-1.5 h-10" style={{ borderColor: 'var(--line)' }}>
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img src={r.data} alt="" className="w-8 h-8 object-contain rounded layers-checker" />
+                      <select
+                        value={r.kind}
+                        onChange={(e) => setRefs((all) => all.map((x) => (x.id === r.id ? { ...x, kind: e.target.value as Ref['kind'] } : x)))}
+                        className="bg-transparent text-[12.5px] outline-none"
+                        style={{ color: 'var(--ink-2)' }}
+                        aria-label="What this image is"
+                      >
+                        <option value="logo">Logo</option>
+                        <option value="product">Product</option>
+                        <option value="photo">Photo</option>
+                      </select>
+                      <button type="button" onClick={() => setRefs((all) => all.filter((x) => x.id !== r.id))} className="text-[14px] px-0.5" style={{ color: 'var(--muted)' }} aria-label="Remove">
+                        ×
+                      </button>
+                    </div>
+                  ))}
+                  {refs.length < 4 && (
+                    <button
+                      type="button"
+                      onClick={() => fileRef.current?.click()}
+                      className="h-10 px-3 rounded-lg border border-dashed text-[13px]"
+                      style={{ borderColor: 'var(--line)', color: 'var(--ink-2)' }}
+                      title="Your logo, your product, your place: every idea is built around them"
+                    >
+                      + Logo or photos
+                    </button>
+                  )}
+                  <input
+                    ref={fileRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    multiple
+                    className="hidden"
+                    onChange={(e) => {
+                      addFiles(e.target.files)
+                      e.target.value = ''
+                    }}
+                  />
+                </div>
                 <div className="flex flex-wrap items-center gap-2 mt-2">
                   <div className="inline-flex rounded-lg border p-0.5" style={{ borderColor: 'var(--line)' }} role="radiogroup" aria-label="How to hold the design">
                     {(
@@ -534,6 +596,12 @@ function ProjectView({
   const [instruction, setInstruction] = useState('')
   const [addText, setAddText] = useState('')
   const [setMenu, setSetMenu] = useState(false)
+  const [tool, setTool] = useState<Tool>('move')
+  const [liftAt, setLiftAt] = useState<{ x: number; y: number } | null>(null)
+  const [strokes, setStrokes] = useState<Stroke[]>([])
+  const [brush, setBrush] = useState(0.05)
+  const [paintText, setPaintText] = useState('')
+  const [talkText, setTalkText] = useState('')
   const history = useRef<Snapshot[]>([])
   const projectRef = useRef(project)
   projectRef.current = project
@@ -595,12 +663,101 @@ function ProjectView({
     setTimeout(() => setExploded(false), 2600)
   }, [call, save])
 
+  /** Open the chosen idea whole, as one layer. Pieces come off it only when asked. */
+  const begin = useCallback(async () => {
+    const p = projectRef.current
+    if (!p.rawUrl) return
+    const r = await call<{ layers: Layer[]; width: number; height: number; flatUrl: string }>('Opening it…', undefined, { op: 'begin', productKey: p.productKey, ideaUrl: p.rawUrl })
+    if (r) save({ layers: r.layers, width: r.width, height: r.height, flatUrl: r.flatUrl }, false)
+  }, [call, save])
+
   const started = useRef(false)
   useEffect(() => {
     if (started.current) return
     started.current = true
-    if (project.mode === 'layers' && project.layers.length === 0 && project.rawUrl) split()
-  }, [project, split])
+    if (project.mode === 'layers' && project.layers.length === 0 && project.rawUrl) begin()
+  }, [project, begin])
+
+  // ---- modes -------------------------------------------------------------
+
+  const background = layers.find((l) => l.kind === 'background') ?? null
+
+  const runLift = async (x: number, y: number) => {
+    const bg = projectRef.current.layers.find((l) => l.kind === 'background')
+    if (!bg) return
+    setLiftAt({ x, y })
+    const r = await call<{ layer: Layer; backgroundUrl: string }>('Lifting it off the page…', 'about 25 s', {
+      op: 'lift',
+      layer: bg,
+      point: { x, y },
+      sheet: { width: project.width, height: project.height },
+    })
+    setLiftAt(null)
+    if (!r) return
+    save({ layers: [...projectRef.current.layers.map((l) => (l.id === bg.id ? { ...l, url: r.backgroundUrl } : l)), r.layer] })
+    setSelected(r.layer.id)
+  }
+
+  const runPaint = async () => {
+    const bg = projectRef.current.layers.find((l) => l.kind === 'background')
+    if (!bg || !strokes.length || !paintText.trim()) return
+    const mask = strokesToMask(strokes, project.width, project.height)
+    const r = await call<{ url: string }>('Changing only the painted part…', 'about 30 s', {
+      op: 'paint',
+      layer: bg,
+      mask,
+      instruction: paintText.trim(),
+      sheet: { width: project.width, height: project.height },
+    }, bg.id)
+    if (!r) return
+    save({ layers: projectRef.current.layers.map((l) => (l.id === bg.id ? { ...l, url: r.url, edits: l.edits + 1 } : l)) })
+    setStrokes([])
+    setPaintText('')
+  }
+
+  const runTalk = async (instruction: string) => {
+    const text = instruction.trim()
+    if (!text) return
+    const cur = projectRef.current
+    const key = layersKey(cur.layers)
+    const previousId = cur.talk && cur.talk.base === key ? cur.talk.id : null
+    const r = await call<{ url: string; id: string | null; continued: boolean }>(previousId ? 'Continuing the conversation…' : 'Talking to the design…', 'about 20 s', {
+      op: 'talk',
+      layers: cur.layers,
+      sheet: { width: cur.width, height: cur.height },
+      previousId,
+      instruction: text,
+    })
+    if (!r) return
+    const next: Layer[] = [{ id: shortId(), name: 'Design', kind: 'background', url: r.url, box: { x: 0, y: 0, w: 1, h: 1 }, edits: 1 }]
+    const turns = [...(previousId && cur.talk ? cur.talk.turns : []), { prompt: text, url: r.url }]
+    save({ layers: next, talk: { id: r.id, base: layersKey(next), turns } })
+    setTalkText('')
+  }
+
+  const runRetype = async () => {
+    const r = await call<{ svg: string; width: number; height: number }>('Rebuilding it with live type…', 'about 40 s', {
+      op: 'retype',
+      layers: project.layers,
+      sheet: { width: project.width, height: project.height },
+    })
+    if (!r) return
+    const p = upsert({
+      ...project,
+      id: shortId(),
+      name: `${project.name} · live type`,
+      mode: 'type',
+      svg: r.svg,
+      width: r.width,
+      height: r.height,
+      layers: [],
+      talk: undefined,
+      print: undefined,
+      cents: 0,
+      createdAt: now(),
+    })
+    open(p.id)
+  }
 
   // ---- edits -------------------------------------------------------------
 
@@ -732,9 +889,22 @@ function ProjectView({
     return { fx: (e.clientX - r.left) / r.width, fy: (e.clientY - r.top) / r.height }
   }
 
+  const painting = useRef(false)
+
   const onSheetDown = (e: React.PointerEvent) => {
     if (exploded || busy || !layers.length) return
     const { fx, fy } = frac(e)
+    if (tool === 'lift') {
+      runLift(fx, fy)
+      return
+    }
+    if (tool === 'talk') return
+    if (tool === 'paint') {
+      painting.current = true
+      setStrokes((s) => [...s, { r: brush, pts: [[fx, fy]] }])
+      ;(e.target as HTMLElement).setPointerCapture?.(e.pointerId)
+      return
+    }
     const top = [...layers].reverse().find((l) => !l.hidden && (l.kind === 'background' || hit(l, fx, fy)))
     setSelected(top?.id ?? null)
     if (!top || top.kind === 'background') return
@@ -749,6 +919,14 @@ function ProjectView({
   }
 
   const onMove = (e: React.PointerEvent) => {
+    if (painting.current) {
+      const { fx, fy } = frac(e)
+      setStrokes((s) => {
+        const last = s[s.length - 1]
+        return last ? [...s.slice(0, -1), { ...last, pts: [...last.pts, [fx, fy]] }] : s
+      })
+      return
+    }
     const d = drag.current
     if (!d || !size.w) return
     const dx = (e.clientX - d.px) / size.w
@@ -775,6 +953,7 @@ function ProjectView({
   }
 
   const onUp = () => {
+    painting.current = false
     drag.current = null
     setGuides({ v: false, h: false })
   }
@@ -819,7 +998,7 @@ function ProjectView({
                   transform: exploded ? 'rotateX(56deg) rotateZ(-36deg) scale(0.72)' : 'none',
                   transition: 'transform 700ms cubic-bezier(.2,.7,.2,1)',
                   touchAction: 'none',
-                  cursor: exploded ? 'default' : sel && sel.kind !== 'background' ? 'move' : 'default',
+                  cursor: exploded ? 'default' : tool === 'lift' ? 'crosshair' : tool === 'paint' ? 'cell' : tool === 'move' && sel && sel.kind !== 'background' ? 'move' : 'default',
                 }}
                 onPointerDown={onSheetDown}
                 onPointerMove={onMove}
@@ -898,6 +1077,28 @@ function ProjectView({
                   )
                 })}
 
+                {tool === 'paint' && strokes.length > 0 && (
+                  <svg className="absolute inset-0 w-full h-full pointer-events-none" viewBox={`0 0 ${size.w} ${size.h}`}>
+                    {strokes.map((st, i) => (
+                      <polyline
+                        key={i}
+                        points={st.pts.map(([x, y]) => `${x * size.w},${y * size.h}`).join(' ')}
+                        fill="none"
+                        stroke="rgba(230,0,126,.45)"
+                        strokeWidth={st.r * size.w}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    ))}
+                  </svg>
+                )}
+                {liftAt && (
+                  <div
+                    className="absolute rounded-full pointer-events-none animate-ping"
+                    style={{ left: `calc(${liftAt.x * 100}% - 22px)`, top: `calc(${liftAt.y * 100}% - 22px)`, width: 44, height: 44, border: '3px solid var(--magenta)' }}
+                  />
+                )}
+
                 {guides.v && <div className="absolute top-0 bottom-0 left-1/2 w-px pointer-events-none" style={{ background: 'var(--cyan)' }} />}
                 {guides.h && <div className="absolute left-0 right-0 top-1/2 h-px pointer-events-none" style={{ background: 'var(--cyan)' }} />}
 
@@ -909,7 +1110,37 @@ function ProjectView({
             )}
 
             {project.mode === 'layers' && layers.length > 0 && (
-              <div className="absolute top-3 left-3 flex gap-1.5">
+              <div className="absolute top-3 left-1/2 -translate-x-1/2 flex flex-col items-center gap-1.5 z-10">
+                <div className="flex rounded-xl border p-0.5 backdrop-blur" style={{ borderColor: 'var(--line)', background: 'rgba(19,24,22,.85)' }} role="radiogroup" aria-label="Mode">
+                  {TOOLS.map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={tool === t.id}
+                      disabled={!!busy}
+                      onClick={() => {
+                        setTool(t.id)
+                        setExploded(false)
+                      }}
+                      className="h-8 px-3.5 rounded-lg text-[13px] disabled:opacity-60"
+                      style={{ background: tool === t.id ? 'var(--magenta)' : 'transparent', color: tool === t.id ? 'white' : 'var(--ink-2)' }}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                  <button type="button" disabled={!!busy} onClick={runRetype} className="h-8 px-3.5 rounded-lg text-[13px] disabled:opacity-60" style={{ color: 'var(--ink-2)' }} title="Rebuild this design as SVG with every word as real, editable text">
+                    Live type ↗
+                  </button>
+                </div>
+                <div className="text-[12px] px-2.5 py-1 rounded-md backdrop-blur" style={{ background: 'rgba(19,24,22,.7)', color: 'var(--ink-2)' }}>
+                  {TOOLS.find((t) => t.id === tool)?.hint}
+                </div>
+              </div>
+            )}
+
+            {project.mode === 'layers' && layers.length > 0 && (
+              <div className="absolute bottom-3 left-3 flex gap-1.5">
                 <ToolButton active={exploded} onClick={() => setExploded((v) => !v)} label="Exploded view">
                   Exploded
                 </ToolButton>
@@ -1038,7 +1269,118 @@ function ProjectView({
                   </ul>
                 </div>
 
-                {sel ? (
+                {tool === 'lift' && (
+                  <ModeNote title="Tap to lift">
+                    Tap anything on the page — the roll, the mug, a headline. Nano Banana 3 finds its exact outline from the tap, lifts it onto its own layer and fills in the page behind it. The
+                    lifted piece is the original pixels, not a redraw. Switch to Move to drag it.
+                  </ModeNote>
+                )}
+
+                {tool === 'paint' && (
+                  <div>
+                    <ModeNote title="Paint to change">
+                      Brush over the part to change, then say what goes there. It’s a hard mask: outside your strokes the page can’t change by a single pixel. Paints the page itself; lifted
+                      pieces stay on top.
+                    </ModeNote>
+                    <div className="flex items-center gap-3 mt-3">
+                      <span className="text-[12.5px]" style={{ color: 'var(--muted)' }}>
+                        Brush
+                      </span>
+                      <input type="range" min={0.015} max={0.15} step={0.005} value={brush} onChange={(e) => setBrush(Number(e.target.value))} className="flex-1" aria-label="Brush size" />
+                      <button type="button" onClick={() => setStrokes([])} disabled={!strokes.length} className="h-8 px-3 rounded-lg border text-[12.5px] disabled:opacity-40" style={{ borderColor: 'var(--line)', color: 'var(--ink-2)' }}>
+                        Clear
+                      </button>
+                    </div>
+                    <div className="mt-2.5 rounded-xl border p-2" style={{ borderColor: 'var(--line)', background: 'var(--chrome-2)' }}>
+                      <textarea
+                        value={paintText}
+                        onChange={(e) => setPaintText(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && !e.shiftKey) {
+                            e.preventDefault()
+                            if (!busy) runPaint()
+                          }
+                        }}
+                        rows={2}
+                        placeholder={strokes.length ? 'What goes there? e.g. a small vase of tulips' : 'Paint over something first'}
+                        className="w-full resize-none bg-transparent outline-none text-[14px] leading-relaxed px-1"
+                      />
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          disabled={!!busy || !strokes.length || !paintText.trim() || !background}
+                          onClick={runPaint}
+                          className="h-9 px-4 rounded-lg text-[13.5px] font-semibold text-white disabled:opacity-50"
+                          style={{ background: 'var(--magenta)' }}
+                        >
+                          Change the painted part
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {tool === 'talk' && (
+                  <div>
+                    <ModeNote title="Talk to it">
+                      Ask for changes one after another. Each one continues the same conversation with Nano Banana 3, so it remembers the earlier asks and keeps everything else steady.
+                      Talking flattens lifted pieces back into the page.
+                    </ModeNote>
+                    {project.talk && project.talk.turns.length > 0 && (
+                      <ol className="mt-3 flex flex-col gap-1.5">
+                        {project.talk.turns.map((t, i) => (
+                          <li key={i}>
+                            <button
+                              type="button"
+                              disabled={!!busy}
+                              onClick={() => {
+                                const next: Layer[] = [{ id: shortId(), name: 'Design', kind: 'background', url: t.url, box: { x: 0, y: 0, w: 1, h: 1 }, edits: 1 }]
+                                // Going back to an earlier turn ends the conversation; the next ask starts fresh from it.
+                                save({ layers: next })
+                              }}
+                              className="w-full flex items-center gap-2.5 text-left rounded-lg px-1.5 py-1 hover:bg-[var(--chrome-2)]"
+                            >
+                              {/* eslint-disable-next-line @next/next/no-img-element */}
+                              <img src={thumb(t.url, 120)} alt="" className="w-9 h-9 object-cover rounded" />
+                              <span className="text-[13px] leading-snug" style={{ color: 'var(--ink-2)' }}>
+                                {i + 1}. {t.prompt}
+                              </span>
+                            </button>
+                          </li>
+                        ))}
+                      </ol>
+                    )}
+                    <div className="mt-3 flex flex-wrap gap-1.5">
+                      {TALK_CHIPS.map((c) => (
+                        <button key={c} type="button" disabled={!!busy} onClick={() => runTalk(c)} className="h-8 px-3 rounded-full border text-[12.5px] disabled:opacity-50" style={{ borderColor: 'var(--line)', color: 'var(--ink-2)' }}>
+                          {c}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="mt-2.5 rounded-xl border p-2" style={{ borderColor: 'var(--line)', background: 'var(--chrome-2)' }}>
+                      <textarea
+                        value={talkText}
+                        onChange={(e) => setTalkText(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && !e.shiftKey) {
+                            e.preventDefault()
+                            if (!busy) runTalk(talkText)
+                          }
+                        }}
+                        rows={2}
+                        placeholder="e.g. make the mug cobalt blue"
+                        className="w-full resize-none bg-transparent outline-none text-[14px] leading-relaxed px-1"
+                      />
+                      <div className="flex justify-end">
+                        <button type="button" disabled={!!busy || !talkText.trim()} onClick={() => runTalk(talkText)} className="h-9 px-4 rounded-lg text-[13.5px] font-semibold text-white disabled:opacity-50" style={{ background: 'var(--magenta)' }}>
+                          Ask
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {tool !== 'move' ? null : sel ? (
                   <div>
                     <h3 className="text-[15px] font-medium">{sel.name}</h3>
                     <p className="text-[12.5px] mt-0.5 leading-snug" style={{ color: 'var(--muted)' }}>
@@ -1080,6 +1422,7 @@ function ProjectView({
                   </p>
                 )}
 
+                {tool === 'move' && (
                 <div>
                   <h3 className="text-[13px] uppercase tracking-wider" style={{ color: 'var(--muted)' }}>
                     Add a piece
@@ -1108,7 +1451,13 @@ function ProjectView({
                   <p className="text-[12px] mt-1.5" style={{ color: 'var(--muted)' }}>
                     Drawn on its own with a real transparent background.
                   </p>
+                  {layers.length === 1 && (
+                    <button type="button" disabled={!!busy} onClick={split} className="mt-4 w-full h-9 rounded-lg border text-[13.5px] disabled:opacity-50" style={{ borderColor: 'var(--line)', color: 'var(--ink-2)' }}>
+                      Split it all into layers at once (about 40 s)
+                    </button>
+                  )}
                 </div>
+                )}
 
                 <div className="pt-1 border-t" style={{ borderColor: 'var(--line)' }}>
                   {project.print ? (
@@ -1230,4 +1579,83 @@ function IconButton({ label, onClick, d }: { label: string; onClick: () => void;
       </svg>
     </button>
   )
+}
+
+type Tool = 'move' | 'lift' | 'paint' | 'talk'
+
+const TOOLS: { id: Tool; label: string; hint: string }[] = [
+  { id: 'move', label: 'Move', hint: 'Tap a piece to change it; drag to move it' },
+  { id: 'lift', label: 'Lift', hint: 'Tap anything to lift it onto its own layer' },
+  { id: 'paint', label: 'Paint', hint: 'Brush over what should change — nothing else can' },
+  { id: 'talk', label: 'Talk', hint: 'Ask for changes, one after another' },
+]
+
+const TALK_CHIPS = ['Make it Spanish', 'Make it evening', 'Warmer, brighter light', 'Make the headline bigger']
+
+/** A paint stroke in sheet fractions; r is the brush width as a fraction of the sheet's width. */
+type Stroke = { r: number; pts: [number, number][] }
+
+/** The strokes as a hard mask: white where the model may paint, black everywhere else. */
+function strokesToMask(strokes: Stroke[], width: number, height: number): string {
+  const scale = Math.min(1, 1536 / Math.max(width, height))
+  const w = Math.max(1, Math.round(width * scale))
+  const h = Math.max(1, Math.round(height * scale))
+  const c = document.createElement('canvas')
+  c.width = w
+  c.height = h
+  const g = c.getContext('2d')!
+  g.fillStyle = '#000'
+  g.fillRect(0, 0, w, h)
+  g.strokeStyle = '#fff'
+  g.fillStyle = '#fff'
+  g.lineCap = 'round'
+  g.lineJoin = 'round'
+  for (const s of strokes) {
+    g.lineWidth = s.r * w
+    if (s.pts.length === 1) {
+      g.beginPath()
+      g.arc(s.pts[0][0] * w, s.pts[0][1] * h, (s.r * w) / 2, 0, Math.PI * 2)
+      g.fill()
+      continue
+    }
+    g.beginPath()
+    s.pts.forEach(([x, y], i) => (i ? g.lineTo(x * w, y * h) : g.moveTo(x * w, y * h)))
+    g.stroke()
+  }
+  return c.toDataURL('image/png')
+}
+
+/** Identifies a layer state, so Talk knows whether its conversation still matches the page. */
+const layersKey = (layers: Layer[]) => layers.map((l) => `${l.url}@${l.box.x.toFixed(3)},${l.box.y.toFixed(3)},${l.box.w.toFixed(3)}${l.hidden ? 'h' : ''}`).join('|')
+
+function ModeNote({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <div>
+      <h3 className="text-[15px] font-medium">{title}</h3>
+      <p className="text-[12.5px] mt-1 leading-relaxed" style={{ color: 'var(--muted)' }}>
+        {children}
+      </p>
+    </div>
+  )
+}
+
+/** Something of the business's, attached on the start screen and given to every idea. */
+type Ref = { id: string; kind: 'logo' | 'product' | 'photo'; data: string }
+
+/** A picked file as a data URL no bigger than `max` px a side: PNG keeps transparency, the rest go JPEG. */
+async function shrinkImage(file: File, max: number): Promise<string> {
+  const url = URL.createObjectURL(file)
+  try {
+    const img = new Image()
+    img.src = url
+    await img.decode()
+    const k = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight))
+    const c = document.createElement('canvas')
+    c.width = Math.max(1, Math.round(img.naturalWidth * k))
+    c.height = Math.max(1, Math.round(img.naturalHeight * k))
+    c.getContext('2d')!.drawImage(img, 0, 0, c.width, c.height)
+    return file.type === 'image/png' ? c.toDataURL('image/png') : c.toDataURL('image/jpeg', 0.88)
+  } finally {
+    URL.revokeObjectURL(url)
+  }
 }

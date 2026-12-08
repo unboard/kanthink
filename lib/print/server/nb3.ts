@@ -57,15 +57,21 @@ export interface Nb3Request {
     image_config?: { task: 'upscale' | 'svg_layering' }
   }
   response_modalities?: ('text' | 'image')[]
+  /** Continue from an earlier call: the model already has that image and conversation. */
+  previous_interaction_id?: string
+  tools?: { type: 'google_search' }[]
 }
 
 export interface Nb3Result {
+  /** Pass as `previous_interaction_id` to continue from this call. */
+  id: string | null
   images: { data: Buffer; mime: string }[]
   text: string
   cents: number
 }
 
 export class Nb3Error extends Error {
+  stalled = false
   constructor(message: string, readonly status = 502) {
     super(message)
   }
@@ -90,7 +96,25 @@ function costCents(usage: Usage | undefined): number {
   return usd * 100
 }
 
-export async function nb3(apiKey: string, req: Nb3Request, timeoutMs = 285_000): Promise<Nb3Result> {
+/**
+ * One call, within `timeoutMs` in all. A call now and then stalls far past its usual
+ * 20–60 seconds, and a fresh attempt usually comes straight back. Pass `stallMs` for
+ * single-image calls to abandon a stalled first attempt then and try once more with
+ * what's left. Leave it off for decomposition, SVG and upscale, which run long.
+ */
+export async function nb3(apiKey: string, req: Nb3Request, timeoutMs = 285_000, opts: { stallMs?: number } = {}): Promise<Nb3Result> {
+  if (!opts.stallMs) return nb3Once(apiKey, req, timeoutMs)
+  const start = Date.now()
+  try {
+    return await nb3Once(apiKey, req, Math.min(timeoutMs, opts.stallMs))
+  } catch (err) {
+    const left = timeoutMs - (Date.now() - start)
+    if (!(err instanceof Nb3Error && err.stalled) || left < 45_000) throw err
+    return nb3Once(apiKey, req, left)
+  }
+}
+
+async function nb3Once(apiKey: string, req: Nb3Request, timeoutMs: number): Promise<Nb3Result> {
   let res: Response
   try {
     res = await fetch(ENDPOINT, {
@@ -101,10 +125,22 @@ export async function nb3(apiKey: string, req: Nb3Request, timeoutMs = 285_000):
     })
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
-    throw new Nb3Error(/timeout|abort/i.test(msg) ? 'Nano Banana 3 took too long. Try again.' : msg.slice(0, 240))
+    if (/timeout|abort/i.test(`${err instanceof Error ? err.name : ''} ${msg}`)) {
+      const e = new Nb3Error('Nano Banana 3 took too long. Try again.')
+      e.stalled = true
+      throw e
+    }
+    throw new Nb3Error(msg.slice(0, 240))
   }
-  const json = (await res.json().catch(() => null)) as
-    | { error?: { message?: string }; usage?: Usage; steps?: { type: string; content?: { type: string; data?: string; mime_type?: string; text?: string }[] }[] }
+  const json = (await res.json().catch((err: unknown) => {
+    if (/timeout|abort/i.test(err instanceof Error ? `${err.name} ${err.message}` : String(err))) {
+      const e = new Nb3Error('Nano Banana 3 took too long. Try again.')
+      e.stalled = true
+      throw e
+    }
+    return null
+  })) as
+    | { id?: string; error?: { message?: string }; usage?: Usage; steps?: { type: string; content?: { type: string; data?: string; mime_type?: string; text?: string }[] }[] }
     | null
   if (!res.ok || !json) {
     const msg = json?.error?.message ?? `Nano Banana 3 returned ${res.status}`
@@ -122,7 +158,7 @@ export async function nb3(apiKey: string, req: Nb3Request, timeoutMs = 285_000):
       else if (c.type === 'text' && c.text) text.push(c.text)
     }
   }
-  return { images, text: text.join('\n').trim(), cents: costCents(json.usage) }
+  return { id: json.id ?? null, images, text: text.join('\n').trim(), cents: costCents(json.usage) }
 }
 
 /**

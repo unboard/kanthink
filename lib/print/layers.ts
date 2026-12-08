@@ -51,6 +51,12 @@ export interface LayerProject {
   /** The concepts offered for this brief; the one chosen is `ideaId`. */
   ideas?: Idea[]
   ideaId?: string
+  /**
+   * Talk mode's conversation. `id` continues it on the server (previous_interaction_id);
+   * `base` is the layer state that id produced, so a change made any other way starts
+   * a fresh conversation instead of continuing a stale one.
+   */
+  talk?: { id: string | null; base: string; turns: { prompt: string; url: string }[] }
   /** The model's uncropped frame; the split runs against it so layers register exactly. */
   rawUrl?: string
   layers: Layer[]
