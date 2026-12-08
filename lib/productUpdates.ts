@@ -35,6 +35,13 @@ export const PRODUCT_UPDATE_KIND_LABELS: Record<ProductUpdateKind, string> = {
 
 export const PRODUCT_UPDATES: ProductUpdate[] = [
   {
+    id: 'print-layers-nano-banana-3',
+    date: '2026-12-08',
+    kind: 'capability',
+    title: 'Print designs in layers, on Nano Banana 3',
+    body: 'Print studio → Layers draws a design and splits it into background, picture and words, so changing the words or swapping the photo redraws only that piece. Drag pieces around, carry them onto other products, make a 4K–8K print file, or design in live type where edits are free.',
+  },
+  {
     id: 'change-app-drawer-thinking',
     date: '2026-12-02',
     kind: 'capability',

@@ -51,6 +51,8 @@ export interface PrintModel {
 const GEMINI_TOKENS: Record<string, Record<ImageTier, number>> = {
   'gemini-3.1-flash-image-preview': { '1K': 1120, '2K': 1680, '4K': 2520 },
   'gemini-3-pro-image-preview': { '1K': 1120, '2K': 1120, '4K': 2000 },
+  // Published 2026-12 (aistudio.google.com/docs/models/gemini-nano-banana-3).
+  'gemini-nano-banana-3': { '1K': 1120, '2K': 1680, '4K': 3780 },
 }
 
 /** OpenAI output tokens per megapixel, by quality. Measured; see above. */
@@ -67,6 +69,7 @@ export function tokenCents(rates: TokenRates, inputTokens: number, outputTokens:
 
 const GEMINI_FLASH: TokenRates = { input: 0.5, output: 60 }
 const GEMINI_PRO: TokenRates = { input: 2, output: 120 }
+export const NANO_BANANA_3: TokenRates = { input: 1.5, output: 30 }
 // OpenAI bills text input at $5 and image input at $8; the studio's input is mostly images.
 const GPT_IMAGE_25: TokenRates = { input: 8, output: 30 }
 
@@ -77,6 +80,16 @@ const openaiCents = (rates: TokenRates) => (frame: Pick<Frame, 'width' | 'height
   tokenCents(rates, TYPICAL_INPUT_TOKENS, ((frame.width * frame.height) / 1e6) * OPENAI_TOKENS_PER_MP[quality])
 
 export const PRINT_MODELS: PrintModel[] = [
+  {
+    id: 'google:gemini-nano-banana-3',
+    provider: 'google',
+    model: 'gemini-nano-banana-3',
+    label: 'Nano Banana 3',
+    canvas: false,
+    blurb: 'Google’s newest. Sharp type at 4K, and the model behind Layers: it can split a design into pieces you edit one at a time.',
+    rates: NANO_BANANA_3,
+    cents: geminiCents('gemini-nano-banana-3', NANO_BANANA_3),
+  },
   {
     id: 'google:gemini-3.1-flash-image-preview',
     provider: 'google',

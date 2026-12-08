@@ -1,0 +1,702 @@
+import sharp from 'sharp'
+import { nanoid } from 'nanoid'
+import { Type, type Schema } from '@google/genai'
+import { bleedSize, centerCrop, formatSize, safeMarginsInFrame, sheetRatio } from '../spec'
+import type { PrintSpec } from '../types'
+import type { FracBox, Layer, LayerKind } from '../layers'
+import { cropToSheet, dimensions, fetchOwnImage, printJpeg, storeImage } from './images'
+import { prepareEdit, restoreEdit } from './draw'
+import { geminiJson } from './understand'
+import { Nb3Error, imagePart, nb3, nearestNb3Ratio, ratioOf } from './nb3'
+
+/**
+ * The work behind Layers (see lib/print/layers.ts). Every operation is one Nano Banana 3
+ * call at most, plus sharp for the pixels around it. Nothing here redraws a layer that
+ * wasn't asked about: that is the whole point.
+ */
+
+export interface LayerCtx {
+  userId: string
+  apiKey: string
+}
+
+const ALPHA_EMPTY = 16
+
+// ---------------------------------------------------------------------------
+// Pixels
+// ---------------------------------------------------------------------------
+
+/**
+ * Bounding box of the pixels a layer actually covers, or null when it covers nothing.
+ * Rows and columns at the edges with only a stray speck or two are ignored: a split
+ * sometimes leaves a few faint pixels far from the element, and they'd make its box
+ * (and its drag handle) cover half the page.
+ */
+async function alphaBounds(png: Buffer): Promise<{ left: number; top: number; width: number; height: number } | null> {
+  const { data, info } = await sharp(png).ensureAlpha().raw().toBuffer({ resolveWithObject: true })
+  const { width, height, channels } = info
+  const rows = new Uint32Array(height)
+  const cols = new Uint32Array(width)
+  for (let y = 0; y < height; y++) {
+    const row = y * width * channels
+    for (let x = 0; x < width; x++) {
+      if (data[row + x * channels + 3] >= ALPHA_EMPTY) {
+        rows[y]++
+        cols[x]++
+      }
+    }
+  }
+  const rowMin = Math.max(3, Math.round(width * 0.002))
+  const colMin = Math.max(3, Math.round(height * 0.002))
+  let top = 0
+  let bottom = height - 1
+  let minX = 0
+  let maxX = width - 1
+  while (top <= bottom && rows[top] < rowMin) top++
+  while (bottom >= top && rows[bottom] < rowMin) bottom--
+  while (minX <= maxX && cols[minX] < colMin) minX++
+  while (maxX >= minX && cols[maxX] < colMin) maxX--
+  if (top > bottom || minX > maxX) return null
+  const pad = 2
+  const left = Math.max(0, minX - pad)
+  const t = Math.max(0, top - pad)
+  return { left, top: t, width: Math.min(width, maxX + pad + 1) - left, height: Math.min(height, bottom + pad + 1) - t }
+}
+
+/** Below ALPHA_EMPTY is noise from the model, not paint: zero it so it never prints as a haze. */
+async function cleanAlpha(png: Buffer): Promise<Buffer> {
+  const { data, info } = await sharp(png).ensureAlpha().raw().toBuffer({ resolveWithObject: true })
+  for (let i = 3; i < data.length; i += 4) if (data[i] < ALPHA_EMPTY) data[i] = 0
+  return sharp(data, { raw: { width: info.width, height: info.height, channels: 4 } }).png().toBuffer()
+}
+
+async function storePng(png: Buffer, userId: string): Promise<string> {
+  return (await storeImage(png, userId, 'assets')).url
+}
+
+/** A full-sheet layer cut down to what it covers, stored, with its box on the sheet. */
+async function trimToLayer(full: Buffer, sheetW: number, sheetH: number, userId: string): Promise<{ url: string; box: FracBox } | null> {
+  const clean = await cleanAlpha(full)
+  const b = await alphaBounds(clean)
+  if (!b || b.width * b.height < 64) return null
+  const piece = await sharp(clean).extract(b).png().toBuffer()
+  return {
+    url: await storePng(piece, userId),
+    box: { x: b.left / sheetW, y: b.top / sheetH, w: b.width / sheetW, h: b.height / sheetH },
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Design
+// ---------------------------------------------------------------------------
+
+function productLine(spec: PrintSpec): string {
+  const orientation = spec.widthIn === spec.heightIn ? 'square' : spec.widthIn > spec.heightIn ? 'landscape' : 'portrait'
+  return `${spec.name.toLowerCase()} (${formatSize(spec)}, ${orientation})`
+}
+
+function marginLine(spec: PrintSpec, aspect: string): string {
+  const m = safeMarginsInFrame(spec, { sheet: centerCrop(ratioOf(aspect), sheetRatio(spec)) })
+  const edge = Math.max(m.left, m.right, m.top, m.bottom, 5)
+  return `The edges get trimmed: keep every word and logo at least ${edge}% in from each edge of the canvas.`
+}
+
+const FLAT =
+  'Flat print artwork filling the entire canvas edge to edge, exactly as it will be printed. Not a mockup: no table, no hands, no paper lying on a surface, no shadow around the piece.'
+
+export async function designFlat(ctx: LayerCtx, spec: PrintSpec, brief: string) {
+  const aspect = nearestNb3Ratio(sheetRatio(spec))
+  const prompt = [
+    `Design a print-ready ${productLine(spec)}.`,
+    brief,
+    FLAT,
+    marginLine(spec, aspect),
+    'One strong headline, one main picture, supporting details below. Spell every word exactly as given; invent nothing that reads as a real phone number or web address unless given.',
+  ].join('\n\n')
+  const r = await nb3(ctx.apiKey, {
+    input: prompt,
+    response_format: { type: 'image', aspect_ratio: aspect, image_size: '2K', mime_type: 'image/png' },
+  })
+  const img = r.images[0]
+  if (!img) throw new Nb3Error(r.text ? `Nano Banana 3 didn’t draw: ${r.text.slice(0, 200)}` : 'Nano Banana 3 returned no image. Try again.')
+  const rawJpeg = await printJpeg(img.data)
+  const sheet = await cropToSheet(rawJpeg, spec)
+  const [rawStored, flatStored] = await Promise.all([
+    storeImage(rawJpeg, ctx.userId, 'pages'),
+    sheet.cropped ? storeImage(await printJpeg(sheet.buffer), ctx.userId, 'pages') : null,
+  ])
+  const flat = flatStored ?? rawStored
+  return { rawUrl: rawStored.url, flatUrl: flat.url, width: sheet.width, height: sheet.height, cents: r.cents }
+}
+
+// ---------------------------------------------------------------------------
+// Split
+// ---------------------------------------------------------------------------
+
+interface PlannedLayer {
+  name: string
+  kind: Exclude<LayerKind, 'background'>
+  describe: string
+}
+
+const PLAN_SCHEMA: Schema = {
+  type: Type.OBJECT,
+  properties: {
+    layers: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          name: { type: Type.STRING, description: '1–3 words a person would use: "Headline", "Bread photo", "Address".' },
+          kind: { type: Type.STRING, enum: ['image', 'words', 'mark'] },
+          describe: { type: Type.STRING, description: 'Exactly what the element contains, quoting its words, and where it sits.' },
+        },
+        required: ['name', 'kind', 'describe'],
+      },
+    },
+  },
+  required: ['layers'],
+}
+
+const PLAN_PROMPT = `You are preparing a finished print design so a person can edit it one piece at a time.
+List the foreground elements they'd want to change or move on their own, from bottom to top, at most 3.
+- Text goes in at most 2 "words" elements: the headline on its own; everything else together, unless it sits far away from the rest.
+- A logo or brand mark drawn as a graphic is "mark". A brand name set in plain type is words.
+- The main photo or illustration is "image".
+- Frames, borders, textures, ornaments and flourishes stay in the background: never list them.`
+
+async function planLayers(apiKey: string, design: Buffer): Promise<PlannedLayer[]> {
+  const small = await sharp(design).resize({ width: 1024, height: 1024, fit: 'inside' }).jpeg({ quality: 88 }).toBuffer()
+  try {
+    const r = await geminiJson<{ layers: PlannedLayer[] }>(
+      apiKey,
+      [{ inlineData: { mimeType: 'image/jpeg', data: small.toString('base64') } }, { text: PLAN_PROMPT }],
+      PLAN_SCHEMA,
+    )
+    const layers = (r.layers ?? [])
+      .filter((l) => l && typeof l.name === 'string' && ['image', 'words', 'mark'].includes(l.kind))
+      .slice(0, 3)
+      .map((l) => ({ name: l.name.slice(0, 40), kind: l.kind, describe: String(l.describe ?? '').slice(0, 400) }))
+    if (layers.length) return layers
+  } catch {
+    // A plan is an aid: without one the split still has a sensible default.
+  }
+  return [
+    { name: 'Picture', kind: 'image', describe: 'The main photo or illustration.' },
+    { name: 'Words', kind: 'words', describe: 'All the text on the design.' },
+  ]
+}
+
+export async function splitLayers(ctx: LayerCtx, rawUrl: string, spec: PrintSpec): Promise<{ layers: Layer[]; width: number; height: number; cents: number }> {
+  const raw = await fetchOwnImage(rawUrl)
+  const { width, height } = await dimensions(raw)
+  const plan = await planLayers(ctx.apiKey, raw)
+  const aspect = nearestNb3Ratio(width / height)
+  const prompt = [
+    `Decompose this print design into ${plan.length + 1} full-canvas layers. Keep every element at its exact original position, size and appearance.`,
+    'Layer 0 — Background: everything except the elements below. Remove those elements and fill the space behind them naturally, continuing colors, textures, frames and patterns. No text at all on this layer.',
+    ...plan.map((l, i) => `Layer ${i + 1} — ${l.name}: ${l.describe}`),
+    'Return the layers in this order, one image per layer. Each layer after layer 0 holds only its element, on a transparent background.',
+  ].join('\n')
+  const input = await sharp(raw).png().toBuffer()
+  const r = await nb3(ctx.apiKey, {
+    input: [imagePart(input, 'image/png'), { type: 'text', text: prompt }],
+    generation_config: { thinking_level: 'high' },
+    response_format: { type: 'image', aspect_ratio: aspect, image_size: '2K', mime_type: 'image/png' },
+  })
+  if (r.images.length < 2) throw new Nb3Error('Nano Banana 3 couldn’t pull this design apart. Try again, or try a design with clearer pieces.')
+
+  const crop = centerCrop(width / height, sheetRatio(spec))
+  const sw = Math.round(crop.w * width)
+  const sh = Math.round(crop.h * height)
+  const region = { left: Math.round(crop.x * width), top: Math.round(crop.y * height), width: sw, height: sh }
+  const toSheet = (img: Buffer) => sharp(img).resize(width, height, { fit: 'fill' }).extract(region).png().toBuffer()
+
+  const out = await Promise.all(
+    r.images.map(async (img, i): Promise<Layer | null> => {
+      const full = await toSheet(img.data)
+      if (i === 0) {
+        const bg = await printJpeg(await sharp(full).flatten({ background: '#ffffff' }).toBuffer())
+        return { id: nanoid(8), name: 'Background', kind: 'background', url: (await storeImage(bg, ctx.userId, 'assets')).url, box: { x: 0, y: 0, w: 1, h: 1 }, edits: 0 }
+      }
+      const piece = await trimToLayer(full, sw, sh, ctx.userId)
+      if (!piece) return null
+      const planned = plan[i - 1]
+      return { id: nanoid(8), name: planned?.name ?? `Element ${i}`, kind: planned?.kind ?? 'image', url: piece.url, box: piece.box, edits: 0 }
+    }),
+  )
+  return { layers: out.filter((l): l is Layer => !!l), width: sw, height: sh, cents: r.cents }
+}
+
+// ---------------------------------------------------------------------------
+// Editing one layer
+// ---------------------------------------------------------------------------
+
+function editPrompt(kind: LayerKind, instruction: string, brief: string): string {
+  const about = brief ? ` (the design: ${brief.slice(0, 300)})` : ''
+  switch (kind) {
+    case 'words':
+      return `This is the words layer of a print design, on a transparent background. Change it: ${instruction}
+Keep the exact typefaces, weights, colors, sizes, letter spacing, alignment and any curve or effect. Change only the letters that need to change; every other letter stays identical. If the new words are longer, fit them in the same style. Keep the background fully transparent.`
+    case 'mark':
+      return `This is the logo from a print design${about}, on a transparent background. ${instruction}
+Keep its position and scale. Keep the background fully transparent.`
+    default:
+      return `This is one picture from a print design${about}, isolated on a transparent background. ${instruction}
+Keep the same position, scale, outline shape, lighting and photographic style, so it sits in the design exactly as the old one did. Keep the background fully transparent.`
+  }
+}
+
+/** Redraw one foreground layer. Returns the new image and where it now sits on the sheet. */
+export async function editLayer(
+  ctx: LayerCtx,
+  layer: Pick<Layer, 'url' | 'box' | 'kind'>,
+  sheet: { width: number; height: number },
+  instruction: string,
+  brief: string,
+): Promise<{ url: string; box: FracBox; cents: number }> {
+  const img = await fetchOwnImage(layer.url)
+  const { width: w, height: h } = await dimensions(img)
+  // Room to grow: longer words need width; a new picture may need a little of both.
+  let pw = w * (layer.kind === 'words' ? 1.5 : 1.3)
+  let ph = h * (layer.kind === 'words' ? 1.4 : 1.3)
+  const aspect = nearestNb3Ratio(pw / ph)
+  const r0 = ratioOf(aspect)
+  if (pw / ph < r0) pw = ph * r0
+  else ph = pw / r0
+  const PW = Math.round(pw)
+  const PH = Math.round(ph)
+  const padL = Math.round((PW - w) / 2)
+  const padT = Math.round((PH - h) / 2)
+  const padded = await sharp(img)
+    .ensureAlpha()
+    .extend({ left: padL, right: PW - w - padL, top: padT, bottom: PH - h - padT, background: { r: 0, g: 0, b: 0, alpha: 0 } })
+    .png()
+    .toBuffer()
+
+  const r = await nb3(ctx.apiKey, {
+    input: [imagePart(padded, 'image/png'), { type: 'text', text: editPrompt(layer.kind, instruction, brief) }],
+    response_format: { type: 'image', aspect_ratio: aspect, image_size: PW * PH > 1.2e6 ? '2K' : '1K', mime_type: 'image/png', background: 'transparent' },
+  })
+  const out = r.images[0]
+  if (!out) throw new Nb3Error(r.text ? `Nano Banana 3 didn’t redraw it: ${r.text.slice(0, 200)}` : 'Nano Banana 3 returned nothing. Try again.')
+  const full = await cleanAlpha(await sharp(out.data).resize(PW, PH, { fit: 'fill' }).png().toBuffer())
+  const b = await alphaBounds(full)
+  if (!b) throw new Nb3Error('That came back empty. Try saying it another way.')
+  const piece = await sharp(full).extract(b).png().toBuffer()
+
+  // The stored image may have been scaled on the sheet since the split; map through that.
+  const sx = (layer.box.w * sheet.width) / w
+  const sy = (layer.box.h * sheet.height) / h
+  const box: FracBox = {
+    x: layer.box.x + ((b.left - padL) * sx) / sheet.width,
+    y: layer.box.y + ((b.top - padT) * sy) / sheet.height,
+    w: (b.width * sx) / sheet.width,
+    h: (b.height * sy) / sheet.height,
+  }
+  return { url: await storePng(piece, ctx.userId), box, cents: r.cents }
+}
+
+/** Repaint the background only. The open areas stay open, because the layers above need them. */
+/**
+ * Repaint the background only. The open areas stay open, because the layers above need
+ * them. The model also sees the finished design, because the words above can't change
+ * with it: a navy background under dark brown type has to keep a light panel behind
+ * the type, and only the full picture shows that.
+ */
+export async function restyleBackground(
+  ctx: LayerCtx,
+  url: string,
+  instruction: string,
+  brief: string,
+  reference?: { layers: Layer[]; sheet: { width: number; height: number } },
+): Promise<{ url: string; cents: number }> {
+  const img = await fetchOwnImage(url)
+  const { width, height } = await dimensions(img)
+  const prep = await prepareEdit(img, 'google', 'print')
+  const fg = reference?.layers.filter((l) => l.kind !== 'background' && !l.hidden) ?? []
+  const prompt = `Image 1 is the background layer of a print design${brief ? ` (${brief.slice(0, 300)})` : ''}. Its words, pictures and logo live on separate layers above it, so the open areas must stay open. ${instruction}
+Keep the overall composition and the open areas where they are. No text, letters, numbers, logos or main subjects anywhere.${
+    fg.length
+      ? `
+Image 2 is the finished design with every layer in place, for reference only. Those words and pictures will sit on your new background unchanged, in their current colors, so they must stay easy to read: where the type is dark, keep the area behind it light (a panel, a band, a softer tone), and where it is light, keep it dark.`
+      : ''
+  }`
+  const input: Parameters<typeof imagePart>[0][] = [await sharp(prep.input).jpeg({ quality: 92 }).toBuffer()]
+  if (fg.length && reference) {
+    const flat = await flattenLayers(reference.layers, reference.sheet.width, reference.sheet.height)
+    input.push(await sharp(flat).resize({ width: 1200, height: 1200, fit: 'inside' }).flatten({ background: '#ffffff' }).jpeg({ quality: 86 }).toBuffer())
+  }
+  const r = await nb3(ctx.apiKey, {
+    input: [...input.map((b, i) => [{ type: 'text' as const, text: `Image ${i + 1}:` }, imagePart(b, 'image/jpeg')]).flat(), { type: 'text', text: prompt }],
+    response_format: { type: 'image', aspect_ratio: prep.frame.aspect, image_size: prep.frame.tier === '1K' ? '1K' : '2K', mime_type: 'image/jpeg', background: 'opaque' },
+  })
+  const out = r.images[0]
+  if (!out) throw new Nb3Error('Nano Banana 3 returned nothing. Try again.')
+  const restored = await restoreEdit(out.data, prep, { width, height })
+  return { url: (await storeImage(await printJpeg(restored), ctx.userId, 'assets')).url, cents: r.cents }
+}
+
+/** A new element, drawn on its own with real transparency, placed in the middle of the sheet. */
+export async function addElement(ctx: LayerCtx, prompt: string, sheet: { width: number; height: number }): Promise<{ layer: Layer; cents: number }> {
+  const r = await nb3(ctx.apiKey, {
+    input: `${prompt}\n\nA single isolated element for a print design, centered on the canvas, nothing else.`,
+    response_format: { type: 'image', aspect_ratio: '1:1', image_size: '1K', mime_type: 'image/png', background: 'transparent' },
+  })
+  const out = r.images[0]
+  if (!out) throw new Nb3Error('Nano Banana 3 returned nothing. Try again.')
+  const clean = await cleanAlpha(out.data)
+  const b = await alphaBounds(clean)
+  if (!b) throw new Nb3Error('That came back empty. Try describing it another way.')
+  const piece = await sharp(clean).extract(b).png().toBuffer()
+  let wPx = sheet.width * 0.4
+  let hPx = (wPx * b.height) / b.width
+  if (hPx > sheet.height * 0.5) {
+    hPx = sheet.height * 0.5
+    wPx = (hPx * b.width) / b.height
+  }
+  const box = { w: wPx / sheet.width, h: hPx / sheet.height, x: 0, y: 0 }
+  box.x = (1 - box.w) / 2
+  box.y = (1 - box.h) / 2
+  const name = prompt.replace(/^(an?|the)\s+/i, '').split(/\s+/).slice(0, 3).join(' ')
+  return {
+    layer: { id: nanoid(8), name: name.charAt(0).toUpperCase() + name.slice(1), kind: 'image', url: await storePng(piece, ctx.userId), box, edits: 0 },
+    cents: r.cents,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The set: same pieces, another product
+// ---------------------------------------------------------------------------
+
+type Px = { x: number; y: number; w: number; h: number }
+
+/** Stack pieces top to bottom inside a column, in their original order, as big as fits. */
+function stack(pieces: { l: Layer; a: number }[], col: Px, from: { width: number }): Map<string, Px> {
+  const out = new Map<string, Px>()
+  if (!pieces.length) return out
+  const widest = Math.max(...pieces.map((p) => p.l.box.w * from.width))
+  const sized = pieces.map((p) => {
+    const w = col.w * ((p.l.box.w * from.width) / widest)
+    return { ...p, w, h: w / p.a }
+  })
+  const gap = col.h * 0.035
+  const gaps = gap * (sized.length - 1)
+  const total = sized.reduce((n, p) => n + p.h, 0)
+  const k = Math.min(1, (col.h - gaps) / total)
+  let y = col.y + (col.h - (total * k + gaps)) / 2
+  for (const p of sized) {
+    const w = p.w * k
+    const h = p.h * k
+    out.set(p.l.id, { x: col.x + (col.w - w) / 2, y, w, h })
+    y += h + gap
+  }
+  return out
+}
+
+/**
+ * The same pieces, laid out for another sheet. Close in shape: every piece keeps its
+ * place. A real change of shape (portrait flyer → landscape postcard): the main picture
+ * takes one side and the rest stack on the other, or everything stacks in one column.
+ * Deterministic on purpose — nothing overlaps, and the person drags from there.
+ */
+function layoutFor(layers: Layer[], from: { width: number; height: number }, to: { width: number; height: number }): Map<string, FracBox> {
+  const fg = layers.filter((l) => l.kind !== 'background')
+  const result = new Map<string, FracBox>()
+  const frac = (p: Px): FracBox => ({ x: p.x / to.width, y: p.y / to.height, w: p.w / to.width, h: p.h / to.height })
+  const fromRatio = from.width / from.height
+  const toRatio = to.width / to.height
+
+  if (Math.abs(Math.log(toRatio / fromRatio)) < 0.2) {
+    const scale = Math.min(to.width / from.width, to.height / from.height)
+    for (const l of fg) {
+      const w = l.box.w * from.width * scale
+      const h = l.box.h * from.height * scale
+      const cx = (l.box.x + l.box.w / 2) * to.width
+      const cy = (l.box.y + l.box.h / 2) * to.height
+      result.set(l.id, frac({ x: cx - w / 2, y: cy - h / 2, w, h }))
+    }
+    return result
+  }
+
+  const m = Math.min(to.width, to.height) * 0.08
+  const pieces = fg
+    .map((l) => ({ l, a: (l.box.w * from.width) / (l.box.h * from.height) }))
+    .sort((p, q) => p.l.box.y + p.l.box.h / 2 - (q.l.box.y + q.l.box.h / 2))
+  const pictures = pieces.filter((p) => p.l.kind === 'image').sort((p, q) => q.l.box.w * q.l.box.h - p.l.box.w * p.l.box.h)
+  const main = pictures[0] && pictures[0].l.box.w * pictures[0].l.box.h > 0.12 ? pictures[0] : null
+
+  if (main && toRatio > 1.2) {
+    const half = to.width / 2
+    const left: Px = { x: m, y: m, w: half - m * 1.5, h: to.height - 2 * m }
+    let w = left.w
+    let h = w / main.a
+    if (h > left.h) {
+      h = left.h
+      w = h * main.a
+    }
+    result.set(main.l.id, frac({ x: left.x + (left.w - w) / 2, y: left.y + (left.h - h) / 2, w, h }))
+    const right: Px = { x: half + m * 0.5, y: m, w: half - m * 1.5, h: to.height - 2 * m }
+    for (const [id, p] of stack(pieces.filter((p) => p !== main), right, from)) result.set(id, frac(p))
+    return result
+  }
+
+  for (const [id, p] of stack(pieces, { x: m, y: m, w: to.width - 2 * m, h: to.height - 2 * m }, from)) result.set(id, frac(p))
+  return result
+}
+
+/**
+ * The set: the same pieces on another product. The layout is decided first, then
+ * Nano Banana 3 paints a background *around* it — it sees the old background for
+ * style and the pieces in their new places, so panels and bands land behind the words
+ * instead of in empty space.
+ */
+export async function refitToProduct(
+  ctx: LayerCtx,
+  layers: Layer[],
+  from: { width: number; height: number },
+  toSpec: PrintSpec,
+  brief: string,
+): Promise<{ layers: Layer[]; width: number; height: number; cents: number }> {
+  const bg = layers.find((l) => l.kind === 'background')
+  if (!bg) throw new Nb3Error('This design has no background layer to refit.', 400)
+  const ratio = sheetRatio(toSpec)
+  const aspect = nearestNb3Ratio(ratio)
+  // Boxes are fractions, so only the shape matters until the real background arrives.
+  const planW = Math.round(Math.sqrt(2.4e6 * ratio))
+  const plan = { width: planW, height: Math.round(planW / ratio) }
+  const boxes = layoutFor(layers, from, plan)
+  const placed = layers.map((l) => (l.kind === 'background' ? l : { ...l, box: boxes.get(l.id) ?? l.box }))
+
+  // The pieces in their new places, on flat gray, centered in the model's frame.
+  const pieces = await flattenLayers(placed.filter((l) => l.kind !== 'background'), plan.width, plan.height, '#8a8a8a')
+  const frameRatio = ratioOf(aspect)
+  const fw = frameRatio >= ratio ? Math.round(plan.height * frameRatio) : plan.width
+  const fh = frameRatio >= ratio ? plan.height : Math.round(plan.width / frameRatio)
+  const guide = await sharp(pieces)
+    .extend({
+      left: Math.floor((fw - plan.width) / 2),
+      right: Math.ceil((fw - plan.width) / 2),
+      top: Math.floor((fh - plan.height) / 2),
+      bottom: Math.ceil((fh - plan.height) / 2),
+      background: '#8a8a8a',
+    })
+    .resize({ width: 1400, height: 1400, fit: 'inside' })
+    .jpeg({ quality: 86 })
+    .toBuffer()
+  const oldBg = await sharp(await fetchOwnImage(bg.url)).resize({ width: 1400, height: 1400, fit: 'inside' }).jpeg({ quality: 88 }).toBuffer()
+
+  const prompt = `Paint the background for a ${productLine(toSpec)}${brief ? ` (${brief.slice(0, 300)})` : ''}.
+Image 1 is the background from the same design on another product: match its style, colors, textures, materials and decorative framing exactly.
+Image 2 shows where the words and pictures will sit on the new product, on flat gray. They are added afterwards, unchanged, so paint only what goes behind and around them: wherever there is dark type, keep a light area behind it, and the reverse; put any panels, bands or frames behind those pieces, never in empty space.
+Do not draw the pieces themselves, and no text, letters, logos or photos anywhere. The gray is not part of the design.`
+  const r = await nb3(ctx.apiKey, {
+    input: [
+      { type: 'text', text: 'Image 1:' },
+      imagePart(oldBg, 'image/jpeg'),
+      { type: 'text', text: 'Image 2:' },
+      imagePart(guide, 'image/jpeg'),
+      { type: 'text', text: prompt },
+    ],
+    response_format: { type: 'image', aspect_ratio: aspect, image_size: '2K', mime_type: 'image/jpeg', background: 'opaque' },
+  })
+  const out = r.images[0]
+  if (!out) throw new Nb3Error('Nano Banana 3 returned nothing. Try again.')
+  const sheet = await cropToSheet(out.data, toSpec)
+  const stored = await storeImage(await printJpeg(sheet.buffer), ctx.userId, 'assets')
+  const next = placed.map((l) => (l.kind === 'background' ? { ...l, id: nanoid(8), url: stored.url, box: { x: 0, y: 0, w: 1, h: 1 }, edits: 0 } : l))
+  return { layers: next, width: sheet.width, height: sheet.height, cents: r.cents }
+}
+
+// ---------------------------------------------------------------------------
+// Print file
+// ---------------------------------------------------------------------------
+
+/** Flatten the visible layers at sheet size. Pieces dragged past the edge are clipped. */
+export async function flattenLayers(layers: Layer[], width: number, height: number, base = '#ffffff'): Promise<Buffer> {
+  const overlays: sharp.OverlayOptions[] = []
+  for (const l of layers) {
+    if (l.hidden) continue
+    const left = Math.round(l.box.x * width)
+    const top = Math.round(l.box.y * height)
+    const w = Math.max(1, Math.round(l.box.w * width))
+    const h = Math.max(1, Math.round(l.box.h * height))
+    const x0 = Math.max(0, left)
+    const y0 = Math.max(0, top)
+    const x1 = Math.min(width, left + w)
+    const y1 = Math.min(height, top + h)
+    if (x1 <= x0 || y1 <= y0) continue
+    const resized = await sharp(await fetchOwnImage(l.url)).ensureAlpha().resize(w, h, { fit: 'fill' }).png().toBuffer()
+    const visible = await sharp(resized).extract({ left: x0 - left, top: y0 - top, width: x1 - x0, height: y1 - y0 }).png().toBuffer()
+    overlays.push({ input: visible, left: x0, top: y0 })
+  }
+  return sharp({ create: { width, height, channels: 4, background: base } }).composite(overlays).png().toBuffer()
+}
+
+/**
+ * The print file: layers flattened, then Nano Banana 3's upscale task (no prompt — it
+ * only adds resolution) to reach 300 DPI. 4K covers cards and flyers; posters and signs
+ * go to 8K, which needs a 2K-class input, which a split always is.
+ */
+export async function printFile(ctx: LayerCtx, layers: Layer[], sheet: { width: number; height: number }, spec: PrintSpec) {
+  const flat = await flattenLayers(layers, sheet.width, sheet.height)
+  const inches = bleedSize(spec)
+  const targetW = Math.round(inches.w * 300)
+  let image = flat
+  let cents = 0
+  let upscaled: '4K' | '8K' | null = null
+  if (sheet.width < targetW * 0.97) {
+    const longSide = Math.max(sheet.width, sheet.height)
+    const factor4k = 4096 / longSide
+    upscaled = sheet.width * factor4k >= targetW * 0.97 ? '4K' : '8K'
+    const r = await nb3(ctx.apiKey, {
+      input: [imagePart(await sharp(flat).flatten({ background: '#ffffff' }).jpeg({ quality: 95 }).toBuffer(), 'image/jpeg')],
+      generation_config: { image_config: { task: 'upscale' } },
+      response_format: { type: 'image', image_size: upscaled, mime_type: 'image/jpeg' },
+    })
+    if (r.images[0]) {
+      image = r.images[0].data
+      cents = r.cents
+    } else upscaled = null
+  }
+  // Exactly the sheet's ratio, and no more than 300 DPI: more only makes the file heavier.
+  const meta = await dimensions(image)
+  const outW = Math.min(meta.width, targetW)
+  const outH = Math.round((outW * sheet.height) / sheet.width)
+  const final = await printJpeg(sharp(image).resize(outW, outH, { fit: 'fill' }))
+  const stored = await storeImage(final, ctx.userId, 'pages')
+  return { url: stored.url, width: stored.width, height: stored.height, dpi: Math.round(stored.width / inches.w), upscaled, cents }
+}
+
+// ---------------------------------------------------------------------------
+// Live type: SVG with real <text>
+// ---------------------------------------------------------------------------
+
+/**
+ * The SVG is shown through <img> (inert) and parsed with DOMParser (inert), but a
+ * downloaded file opened on its own is a live document, so it is cleaned here first.
+ */
+export function sanitizeSvg(svg: string): string {
+  let s = svg
+    .replace(/<\?xml[^>]*>/gi, '')
+    .replace(/<!DOCTYPE[^>]*>/gi, '')
+    .replace(/<script[\s\S]*?<\/script\s*>/gi, '')
+    .replace(/<script[^>]*\/>/gi, '')
+    .replace(/<foreignObject[\s\S]*?<\/foreignObject\s*>/gi, '')
+    .replace(/<(iframe|embed|object)[\s\S]*?(<\/\1\s*>|\/>)/gi, '')
+    .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/@import[^;]*;/gi, '')
+  // Links may only point inside the document or at embedded images.
+  s = s.replace(/((?:xlink:)?href\s*=\s*)("|')(?!data:image\/(?:png|jpeg|webp|gif);|#)[^"']*\2/gi, '$1$2#$2')
+  return s.trim()
+}
+
+const GENERIC_FONTS = /^(serif|sans-serif|monospace|cursive|fantasy|system-ui|georgia|arial|helvetica|times|times new roman|courier|courier new|verdana|inherit)$/i
+
+function fontFamilies(svg: string): Map<string, Set<string>> {
+  const fams = new Map<string, Set<string>>()
+  const re = /<(?:text|tspan)\b[^>]*>/gi
+  for (const m of svg.match(re) ?? []) {
+    const fam = /font-family\s*=\s*"([^"]+)"/i.exec(m)?.[1] ?? /font-family\s*=\s*'([^']+)'/i.exec(m)?.[1]
+    if (!fam) continue
+    const first = fam.replace(/&apos;|&quot;|['"]/g, '').split(',')[0].trim()
+    if (!first || GENERIC_FONTS.test(first)) continue
+    const weight = /font-weight\s*=\s*"(\d+)"/i.exec(m)?.[1] ?? (/font-weight\s*=\s*"bold"/i.test(m) ? '700' : '400')
+    const italic = /font-style\s*=\s*"italic"/i.test(m) ? '1' : '0'
+    if (!fams.has(first)) fams.set(first, new Set())
+    fams.get(first)!.add(`${italic},${weight}`)
+  }
+  return fams
+}
+
+/**
+ * An SVG shown as an image can't load web fonts, so the faces it names are fetched from
+ * Google Fonts and embedded (Latin subset only). Only font names leave the server.
+ */
+async function inlineFonts(svg: string): Promise<string> {
+  const fams = fontFamilies(svg)
+  if (!fams.size) return svg
+  const ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36'
+  const faces: string[] = []
+  await Promise.all(
+    [...fams.entries()].slice(0, 4).map(async ([family, variants]) => {
+      const combos = [...variants].sort().join(';')
+      const urls = [
+        `https://fonts.googleapis.com/css2?family=${encodeURIComponent(family).replace(/%20/g, '+')}:ital,wght@${combos}&display=block`,
+        `https://fonts.googleapis.com/css2?family=${encodeURIComponent(family).replace(/%20/g, '+')}&display=block`,
+      ]
+      for (const url of urls) {
+        const css = await fetch(url, { headers: { 'User-Agent': ua }, signal: AbortSignal.timeout(8000) })
+          .then((r) => (r.ok ? r.text() : null))
+          .catch(() => null)
+        if (!css) continue
+        const blocks = css.split(/(?=\/\*\s*[a-z-]+\s*\*\/)/i).filter((b) => /\/\*\s*latin\s*\*\//i.test(b))
+        for (const block of blocks.length ? blocks : [css]) {
+          const face = /@font-face\s*{[^}]*}/i.exec(block)?.[0]
+          const src = face && /url\((https:\/\/fonts\.gstatic\.com\/[^)]+)\)/i.exec(face)?.[1]
+          if (!face || !src) continue
+          const font = await fetch(src, { signal: AbortSignal.timeout(8000) })
+            .then((r) => (r.ok ? r.arrayBuffer() : null))
+            .catch(() => null)
+          if (!font) continue
+          faces.push(face.replace(/src:[^;]+;/i, `src: url(data:font/woff2;base64,${Buffer.from(font).toString('base64')}) format('woff2');`).replace(/unicode-range:[^;]+;/i, ''))
+        }
+        break
+      }
+    }),
+  )
+  if (!faces.length) return svg
+  return svg.replace(/<svg\b[^>]*>/i, (open) => `${open}<style>${faces.join('\n')}</style>`)
+}
+
+/**
+ * Embedded rasters shrunk to what a print needs at the SVG's size: the SVG is kept in
+ * the browser, and Nano Banana 3 embeds its photos as full-size PNG (one was 12 MB).
+ * Opaque images become JPEG; ones with real transparency stay PNG, only smaller —
+ * not WebP, which Illustrator can't open, and that's where a printer takes an SVG.
+ */
+async function slimRasters(svg: string): Promise<string> {
+  const re = /data:image\/(?:png|jpeg|webp);base64,([A-Za-z0-9+/=]+)/g
+  const found = [...svg.matchAll(re)].filter((m) => m[1].length > 400_000)
+  let out = svg
+  for (const m of found) {
+    const buf = Buffer.from(m[1], 'base64')
+    const img = sharp(buf).resize({ width: 2000, height: 2000, fit: 'inside', withoutEnlargement: true })
+    const stats = await sharp(buf).stats().catch(() => null)
+    if (!stats) continue
+    const opaque = stats.channels.length < 4 || stats.channels[3].min === 255
+    const slim = opaque
+      ? `data:image/jpeg;base64,${(await img.flatten({ background: '#ffffff' }).jpeg({ quality: 86, mozjpeg: true }).toBuffer()).toString('base64')}`
+      : `data:image/png;base64,${(await img.png({ compressionLevel: 9, palette: false }).toBuffer()).toString('base64')}`
+    if (slim.length < m[0].length) out = out.replace(m[0], slim)
+  }
+  return out
+}
+
+export async function liveType(ctx: LayerCtx, spec: PrintSpec, brief: string): Promise<{ svg: string; width: number; height: number; cents: number }> {
+  const aspect = nearestNb3Ratio(sheetRatio(spec))
+  const prompt = [
+    `Design a print-ready ${productLine(spec)} as layered SVG.`,
+    brief,
+    FLAT,
+    marginLine(spec, aspect),
+    'Every word must be live SVG <text> in a named Google Font. Photos and illustrations may be embedded images; the background, frames and ornaments should be vector where you can.',
+  ].join('\n\n')
+  const r = await nb3(ctx.apiKey, {
+    input: prompt,
+    response_modalities: ['text', 'image'],
+    generation_config: { image_config: { task: 'svg_layering' }, thinking_level: 'medium' },
+    response_format: { type: 'image', aspect_ratio: aspect, image_size: '2K' },
+  })
+  const svgPart = r.images.find((i) => i.mime.includes('svg'))
+  if (!svgPart) throw new Nb3Error('Nano Banana 3 didn’t return an SVG this time. Try again.')
+  let svg = sanitizeSvg(svgPart.data.toString('utf8'))
+  if (!/viewBox=/i.test(svg)) {
+    const w = /<svg\b[^>]*\swidth="([\d.]+)/i.exec(svg)?.[1]
+    const h = /<svg\b[^>]*\sheight="([\d.]+)/i.exec(svg)?.[1]
+    if (w && h) svg = svg.replace(/<svg\b/i, `<svg viewBox="0 0 ${w} ${h}"`)
+  }
+  svg = await slimRasters(await inlineFonts(svg))
+  const vb = /viewBox="\s*[\d.-]+[\s,]+[\d.-]+[\s,]+([\d.]+)[\s,]+([\d.]+)/i.exec(svg)
+  return { svg, width: vb ? Number(vb[1]) : 1000, height: vb ? Number(vb[2]) : 1000, cents: r.cents }
+}

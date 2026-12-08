@@ -45,6 +45,17 @@ export interface ImageModel {
 
 export const IMAGE_MODELS: ImageModel[] = [
   {
+    id: 'google:gemini-nano-banana-3',
+    provider: 'google',
+    model: 'gemini-nano-banana-3',
+    label: 'Nano Banana 3',
+    blurb: 'Google’s newest (Dec 2026). Sharper type, up to 8K, and layer-aware editing.',
+    // The model can return alpha, but only through the Interactions API's `background`
+    // field; this path calls generateContent, so it stays false here until it does.
+    supportsTransparency: false,
+    approxUsdPerImage: 0.06,
+  },
+  {
     id: 'google:gemini-3.1-flash-image-preview',
     provider: 'google',
     model: 'gemini-3.1-flash-image-preview',

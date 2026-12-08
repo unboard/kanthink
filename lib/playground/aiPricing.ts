@@ -47,6 +47,7 @@ export interface ModelPrice {
  * and OpenAI does not tell you the token count until after. Settlement corrects it.
  */
 const IMAGE_PRICES: Record<string, ModelPrice> = {
+  'gemini-nano-banana-3': { input: perToken(1.5), output: 0, perImage: 6_000 },
   'gemini-3.1-flash-image-preview': { input: perToken(0.5), output: 0, perImage: 4_000 },
   'gemini-3.1-flash-lite-image': { input: perToken(0.25), output: 0, perImage: 2_500 },
   'gemini-2.5-flash-image': { input: perToken(0.3), output: 0, perImage: 4_000 },

@@ -82,6 +82,9 @@ export function PrintHome() {
         <Link href="/print/orders" className="inline-flex h-9 px-3.5 rounded-lg text-[14px] items-center border" style={{ borderColor: 'var(--line)', color: 'var(--ink-2)' }} title="Orders and their shared proof pages">
           Orders
         </Link>
+        <Link href="/print/layers" className="hidden sm:inline-flex h-9 px-3.5 rounded-lg text-[14px] items-center border" style={{ borderColor: 'var(--line)', color: 'var(--ink-2)' }} title="Design in layers with Nano Banana 3: change one piece without touching the rest">
+          Layers
+        </Link>
         <Link href="/print/easy" className="hidden sm:inline-flex h-9 px-3.5 rounded-lg text-[14px] items-center border" style={{ borderColor: 'var(--line)', color: 'var(--ink-2)' }} title="Big buttons, one question at a time">
           Easy maker
         </Link>
@@ -94,6 +97,9 @@ export function PrintHome() {
       </header>
 
       <div className="sm:hidden flex gap-2 px-4 pt-4">
+        <Link href="/print/layers" className="flex-1 h-10 rounded-lg text-[14px] inline-flex items-center justify-center border" style={{ borderColor: 'var(--line)', color: 'var(--ink-2)' }}>
+          Layers
+        </Link>
         <Link href="/print/easy" className="flex-1 h-10 rounded-lg text-[14px] inline-flex items-center justify-center border" style={{ borderColor: 'var(--line)', color: 'var(--ink-2)' }}>
           Easy maker
         </Link>
