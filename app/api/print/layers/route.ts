@@ -10,13 +10,13 @@ import { now, printUser } from '@/lib/print/server/store'
 import { Nb3Error } from '@/lib/print/server/nb3'
 import {
   addElement,
-  designFlat,
+  develop,
   editLayer,
+  ideas,
   liveType,
   printFile,
   refitToProduct,
   restyleBackground,
-  splitLayers,
   type LayerCtx,
 } from '@/lib/print/server/layers'
 import { DEFAULT_BRIEF, type PrintPage } from '@/lib/print/types'
@@ -24,14 +24,14 @@ import { DEFAULT_BRIEF, type PrintPage } from '@/lib/print/types'
 /**
  * POST { op, ... } — the Layers surface (/print/layers), all on Nano Banana 3.
  *
- *   design   { productKey, brief }                       → { rawUrl, flatUrl, width, height }
- *   split    { productKey, rawUrl }                      → { layers, width, height }
+ *   ideas    { productKey, brief, avoid? }               → { ideas }        (four concepts, drawn at 1K)
+ *   develop  { productKey, ideaUrl }                     → { layers, width, height, rawUrl, flatUrl }
  *   edit     { layer, sheet, instruction, brief }        → { url, box }      (one foreground layer)
  *   restyle  { layer, instruction, brief, layers?, sheet? } → { url }        (the background; layers for contrast)
  *   add      { prompt, sheet }                           → { layer }
  *   refit    { layers, sheet, toProductKey, brief }      → { layers, width, height }
  *   print    { productKey, layers, sheet }               → { url, width, height, dpi, upscaled }
- *   type     { productKey, brief }                       → { svg, width, height }
+ *   type     { productKey, idea: { concept, words } }    → { svg, width, height }
  *   studio   { productKey, name, print: {url,width,height} } → { designId }
  *
  * Every response carries `cents`, what the call cost. Projects themselves are kept in
@@ -89,15 +89,16 @@ export async function POST(request: Request) {
   try {
     let result: Record<string, unknown>
     switch (body.op) {
-      case 'design': {
+      case 'ideas': {
         if (!product) return NextResponse.json({ error: 'Pick a product.' }, { status: 400 })
         if (!brief) return NextResponse.json({ error: 'Say what it’s for.' }, { status: 400 })
-        result = await designFlat(ctx, product.spec, brief)
+        const avoid = Array.isArray(body.avoid) ? body.avoid.filter((a): a is string => typeof a === 'string').slice(0, 12).map((a) => a.slice(0, 60)) : []
+        result = await ideas(ctx, product.spec, brief, avoid)
         break
       }
-      case 'split': {
-        if (!product || !ok(body.rawUrl)) return NextResponse.json({ error: 'Bad request' }, { status: 400 })
-        result = await splitLayers(ctx, body.rawUrl, product.spec)
+      case 'develop': {
+        if (!product || !ok(body.ideaUrl)) return NextResponse.json({ error: 'Bad request' }, { status: 400 })
+        result = await develop(ctx, body.ideaUrl, product.spec)
         break
       }
       case 'edit': {
@@ -140,9 +141,11 @@ export async function POST(request: Request) {
         break
       }
       case 'type': {
-        if (!product) return NextResponse.json({ error: 'Pick a product.' }, { status: 400 })
-        if (!brief) return NextResponse.json({ error: 'Say what it’s for.' }, { status: 400 })
-        result = await liveType(ctx, product.spec, brief)
+        const idea = body.idea as { concept?: unknown; words?: unknown } | undefined
+        const concept = text(idea?.concept, 2000)
+        const words = text(idea?.words, 400)
+        if (!product || !concept || !words) return NextResponse.json({ error: 'Pick an idea first.' }, { status: 400 })
+        result = await liveType(ctx, product.spec, { concept, words })
         break
       }
       case 'studio': {

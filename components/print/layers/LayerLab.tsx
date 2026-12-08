@@ -9,6 +9,7 @@ import {
   LAYER_PROMPT,
   clampBox,
   type FracBox,
+  type Idea,
   type Layer,
   type LayerProject,
   type PrintFile,
@@ -159,38 +160,55 @@ function StartView({
   const [busy, setBusy] = useState<Busy>(null)
   const product = catalogProduct(productKey)!
 
-  const start = async () => {
-    const text = brief.trim() || product.sampleIdeas[0]
+  const [ideas, setIdeas] = useState<{ brief: string; productKey: string; list: Idea[] } | null>(null)
+
+  const think = async (more = false) => {
+    const text = more && ideas ? ideas.brief : brief.trim() || product.sampleIdeas[0]
+    const key = more && ideas ? ideas.productKey : productKey
+    setBusy({ label: more ? 'Four more ideas…' : 'Coming up with four ideas…', hint: 'about 30 s', at: Date.now() })
+    try {
+      const r = await api<{ ideas: Idea[]; cents: number }>('/api/print/layers', {
+        method: 'POST',
+        json: { op: 'ideas', productKey: key, brief: text, avoid: more && ideas ? ideas.list.map((i) => i.name) : [] },
+      })
+      setIdeas({ brief: text, productKey: key, list: more && ideas ? [...r.ideas, ...ideas.list] : r.ideas })
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : 'That didn’t work. Try again.')
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const choose = async (idea: Idea) => {
+    if (!ideas) return
     const base: LayerProject = {
       id: shortId(),
       setId: shortId(),
-      name: text.split(/[—,.]/)[0].slice(0, 60),
-      brief: text,
-      productKey,
-      width: 0,
-      height: 0,
+      name: idea.words.split('·')[0].trim().slice(0, 60) || idea.name,
+      brief: ideas.brief,
+      productKey: ideas.productKey,
+      width: idea.width,
+      height: idea.height,
       mode,
+      ideas: ideas.list,
+      ideaId: idea.id,
       layers: [],
       cents: 0,
       createdAt: now(),
       updatedAt: now(),
     }
+    if (mode === 'layers') {
+      // The project view develops it: 2K and split into layers.
+      open(upsert({ ...base, flatUrl: idea.url, rawUrl: idea.url }).id)
+      return
+    }
+    setBusy({ label: 'Setting it in live type…', hint: 'about 40 s', at: Date.now() })
     try {
-      if (mode === 'type') {
-        setBusy({ label: 'Setting it in live type…', hint: 'about 40 s', at: Date.now() })
-        const r = await api<{ svg: string; width: number; height: number; cents: number }>('/api/print/layers', { method: 'POST', json: { op: 'type', productKey, brief: text } })
-        const p = upsert({ ...base, svg: r.svg, width: r.width, height: r.height, cents: r.cents })
-        open(p.id)
-        return
-      }
-      setBusy({ label: `Drawing your ${product.name.toLowerCase()}…`, hint: 'about 15 s', at: Date.now() })
-      const r = await api<{ rawUrl: string; flatUrl: string; width: number; height: number; cents: number }>('/api/print/layers', {
+      const r = await api<{ svg: string; width: number; height: number; cents: number }>('/api/print/layers', {
         method: 'POST',
-        json: { op: 'design', productKey, brief: text },
+        json: { op: 'type', productKey: ideas.productKey, idea: { concept: idea.concept, words: idea.words } },
       })
-      // Open it right away; the project view starts the split itself.
-      const p = upsert({ ...base, rawUrl: r.rawUrl, flatUrl: r.flatUrl, width: r.width, height: r.height, cents: r.cents })
-      open(p.id)
+      open(upsert({ ...base, svg: r.svg, width: r.width, height: r.height, cents: r.cents }).id)
     } catch (err) {
       notify(err instanceof ApiError ? err.message : 'That didn’t work. Try again.')
     } finally {
@@ -211,8 +229,9 @@ function StartView({
                 <span style={{ color: 'var(--ink-2)' }}>Then change one piece at a time.</span>
               </h2>
               <p className="mt-4 text-[15px] leading-relaxed max-w-[560px]" style={{ color: 'var(--ink-2)' }}>
-                Nano Banana 3 draws the piece, then pulls it apart into layers: background, picture, words, logo. After that, a change is made to the one piece
-                it’s about, and every other piece stays exactly the pixels you liked.
+                Kan pitches four ideas that have nothing in common — one crafted, one clever, one all type, one wild — and Nano Banana 3 draws them. Pick one and it’s
+                pulled apart into layers: background, picture, words. After that, a change is made to the one piece it’s about, and every other piece stays exactly
+                the pixels you liked.
               </p>
 
               <div className="mt-8 grid grid-cols-4 sm:grid-cols-8 gap-2">
@@ -242,7 +261,7 @@ function StartView({
                   value={brief}
                   onChange={(e) => setBrief(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !busy) start()
+                    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !busy) think()
                   }}
                   rows={3}
                   placeholder={`What’s it for? e.g. ${product.sampleIdeas[0]}`}
@@ -277,11 +296,11 @@ function StartView({
                   <button
                     type="button"
                     disabled={!!busy}
-                    onClick={start}
+                    onClick={() => think()}
                     className="h-10 px-5 rounded-xl text-[14px] font-semibold text-white disabled:opacity-60"
                     style={{ background: 'var(--magenta)' }}
                   >
-                    {brief.trim() ? 'Design it' : 'Try the example'}
+                    {brief.trim() ? 'Show me ideas' : 'Try the example'}
                   </button>
                 </div>
               </div>
@@ -303,6 +322,42 @@ function StartView({
               </ul>
             </aside>
           </div>
+
+          {ideas && (
+            <section className="mt-12">
+              <div className="flex items-baseline justify-between gap-4 mb-4">
+                <h3 className="text-[13px] uppercase tracking-wider" style={{ color: 'var(--muted)' }}>
+                  Pick one · {catalogProduct(ideas.productKey)?.name}
+                </h3>
+                <button type="button" disabled={!!busy} onClick={() => think(true)} className="h-9 px-4 rounded-lg border text-[13.5px] disabled:opacity-60" style={{ borderColor: 'var(--line)' }}>
+                  Four more, different
+                </button>
+              </div>
+              <div className="grid gap-4 grid-cols-2 lg:grid-cols-4">
+                {ideas.list.map((idea) => (
+                  <button
+                    key={idea.id}
+                    type="button"
+                    disabled={!!busy}
+                    onClick={() => choose(idea)}
+                    className="group text-left rounded-xl border overflow-hidden transition-colors hover:border-[var(--magenta)] disabled:opacity-60"
+                    style={{ borderColor: 'var(--line)', background: 'var(--chrome-2)' }}
+                  >
+                    <div className="mat flex items-center justify-center p-3">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img src={thumb(idea.url, 600)} alt={idea.name} className="paper-shadow max-h-[340px] w-auto" />
+                    </div>
+                    <div className="px-3 py-2.5">
+                      <div className="text-[14px] font-semibold">{idea.name}</div>
+                      <div className="text-[12.5px] leading-snug mt-0.5" style={{ color: 'var(--ink-2)' }}>
+                        {idea.pitch}
+                      </div>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
 
           {projects && projects.length > 0 && (
             <section className="mt-14">
@@ -527,13 +582,13 @@ function ProjectView({
   const split = useCallback(async () => {
     const p = projectRef.current
     if (!p.rawUrl) return
-    const r = await call<{ layers: Layer[]; width: number; height: number; cents: number }>('Pulling it apart into layers…', 'about 2 minutes', {
-      op: 'split',
-      productKey: p.productKey,
-      rawUrl: p.rawUrl,
-    })
+    const r = await call<{ layers: Layer[]; width: number; height: number; rawUrl: string; flatUrl: string; cents: number }>(
+      'Sharpening it and pulling it apart into layers…',
+      'about 40 s',
+      { op: 'develop', productKey: p.productKey, ideaUrl: p.rawUrl },
+    )
     if (!r) return
-    save({ layers: r.layers, width: r.width, height: r.height }, false)
+    save({ layers: r.layers, width: r.width, height: r.height, rawUrl: r.rawUrl, flatUrl: r.flatUrl }, false)
     history.current = []
     // Show the pieces separating once, so it's obvious what just happened.
     setExploded(true)
@@ -920,7 +975,7 @@ function ProjectView({
             {project.mode === 'layers' && layers.length === 0 && (
               <div className="text-[14px] leading-relaxed" style={{ color: 'var(--ink-2)' }}>
                 {busy ? (
-                  <>Nano Banana 3 is separating the background, the picture and the words into their own layers, each in its exact place.</>
+                  <>Nano Banana 3 is sharpening this idea to print size and separating the background, the picture and the words into their own layers, each in its exact place.</>
                 ) : (
                   <>
                     <p>This design is still one flat picture.</p>

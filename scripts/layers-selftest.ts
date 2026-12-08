@@ -3,7 +3,7 @@
  *
  *   npx tsx scripts/layers-selftest.ts [productKey] [brief]
  *
- * Draws a design, splits it, edits only the words, restyles only the background, adds
+ * Draws four ideas, develops the first into layers, edits only the words, restyles only the background, adds
  * a piece, refits the set onto a postcard, makes the print file, and sets a live-type
  * SVG. Writes each stage as a PNG to PRINT_OUT (or the cwd), and checks the one claim
  * the surface makes: an edit to one layer leaves every other layer's image identical.
@@ -36,15 +36,16 @@ async function main() {
     total += cents
     console.log(`✓ ${name.padEnd(22)} ${((Date.now() - t0) / 1000).toFixed(0).padStart(4)} s   ${cents.toFixed(1)}¢`)
   }
-  const save = async (name: string, layers: Awaited<ReturnType<typeof L.splitLayers>>['layers'], w: number, h: number) =>
+  const save = async (name: string, layers: Awaited<ReturnType<typeof L.develop>>['layers'], w: number, h: number) =>
     writeFileSync(resolve(OUT, `${name}.png`), await L.flattenLayers(layers, w, h))
 
-  const d = await L.designFlat(ctx, spec, brief)
-  writeFileSync(resolve(OUT, '0-design.jpg'), await fetchOwnImage(d.flatUrl))
-  step('design', d.cents)
+  const ideas = await L.ideas(ctx, spec, brief)
+  for (const [i, idea] of ideas.ideas.entries()) writeFileSync(resolve(OUT, `0-idea-${i + 1}.jpg`), await fetchOwnImage(idea.url))
+  step(`${ideas.ideas.length} ideas`, ideas.cents)
+  console.log('   ', ideas.ideas.map((i) => i.name).join(' · '))
 
-  const s = await L.splitLayers(ctx, d.rawUrl, spec)
-  step(`split (${s.layers.length} layers)`, s.cents)
+  const s = await L.develop(ctx, ideas.ideas[0].url, spec)
+  step(`develop (${s.layers.length} layers)`, s.cents)
   console.log('   ', s.layers.map((l) => `${l.name} [${l.kind}]`).join(' · '))
   await save('1-split', s.layers, s.width, s.height)
   const sheet = { width: s.width, height: s.height }
@@ -82,7 +83,7 @@ async function main() {
   writeFileSync(resolve(OUT, '6-print.jpg'), await fetchOwnImage(p.url))
   step(`print ${p.width}×${p.height} ${p.dpi}dpi ${p.upscaled ?? ''}`, p.cents)
 
-  const t = await L.liveType(ctx, spec, brief)
+  const t = await L.liveType(ctx, spec, ideas.ideas[1] ?? ideas.ideas[0])
   writeFileSync(resolve(OUT, '7-live-type.svg'), t.svg)
   const texts = [...t.svg.matchAll(/<text\b/g)].length
   step(`live type (${texts} texts, ${(t.svg.length / 1024).toFixed(0)} KB)`, t.cents)

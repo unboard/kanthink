@@ -3,7 +3,7 @@ import { nanoid } from 'nanoid'
 import { Type, type Schema } from '@google/genai'
 import { bleedSize, centerCrop, formatSize, safeMarginsInFrame, sheetRatio } from '../spec'
 import type { PrintSpec } from '../types'
-import type { FracBox, Layer, LayerKind } from '../layers'
+import type { FracBox, Idea, Layer, LayerKind } from '../layers'
 import { cropToSheet, dimensions, fetchOwnImage, printJpeg, storeImage } from './images'
 import { prepareEdit, restoreEdit } from './draw'
 import { geminiJson } from './understand'
@@ -104,33 +104,98 @@ function marginLine(spec: PrintSpec, aspect: string): string {
 const FLAT =
   'Flat print artwork filling the entire canvas edge to edge, exactly as it will be printed. Not a mockup: no table, no hands, no paper lying on a surface, no shadow around the piece.'
 
-export async function designFlat(ctx: LayerCtx, spec: PrintSpec, brief: string) {
+// ---------------------------------------------------------------------------
+// Ideas
+// ---------------------------------------------------------------------------
+
+/**
+ * Why ideas, and why four.
+ *
+ * Asked to "design a print-ready flyer for a small business", the model draws the
+ * average of every flyer it has seen: centered serif, framed photo, ribbon banner. The
+ * framing, an information-only brief, a stack of rules and a single sample all pull
+ * toward that middle. So an art director first writes four concepts that are made to
+ * differ — crafted, metaphor, typographic, wild card — each one visual idea rather than
+ * a layout of facts, and each is drawn from a bare prompt: the idea, the words, the
+ * shape, and one line about the trim. Range plus a person choosing is where the good
+ * ones come from.
+ */
+
+const IDEAS_SCHEMA: Schema = {
+  type: Type.OBJECT,
+  properties: {
+    words: { type: Type.STRING, description: 'Every line of copy that appears, separated by " · ". Only facts from the request.' },
+    concepts: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          name: { type: Type.STRING, description: '2–4 words.' },
+          pitch: { type: Type.STRING, description: 'One short sentence a client would read.' },
+          image: { type: Type.STRING, description: 'The finished piece for an image model, 3–5 vivid sentences.' },
+        },
+        required: ['name', 'pitch', 'image'],
+      },
+    },
+  },
+  required: ['words', 'concepts'],
+}
+
+function shapeLine(spec: PrintSpec): string {
+  const s = bleedSize(spec)
+  const orientation = spec.widthIn === spec.heightIn ? 'square' : spec.widthIn > spec.heightIn ? 'landscape' : 'portrait'
+  return `a ${orientation} ${spec.name.toLowerCase()}, ${s.w.toFixed(2)} × ${s.h.toFixed(2)} in`
+}
+
+export async function ideas(ctx: LayerCtx, spec: PrintSpec, brief: string, avoid: string[] = []): Promise<{ ideas: Idea[]; cents: number }> {
+  const r = await geminiJson<{ words: string; concepts: { name: string; pitch: string; image: string }[] }>(
+    ctx.apiKey,
+    [
+      {
+        text: `You are a legendary graphic designer (think Paul Rand, Saul Bass, Sagmeister, Kenya Hara, the best of D&AD). A small business needs ${shapeLine(spec)}. Treat it as a poster: something people stop for.
+
+The request: ${brief}
+
+First decide the words: only facts from the request, as short lines (name, the offer, when, where, how to reach them). No slogans or taglines that weren't asked for.
+
+Then invent four concepts that are radically different from each other. Each is ONE big visual idea, not a layout of information:
+1. Crafted and direct — the subject, shot or drawn so beautifully it stops people.
+2. A visual metaphor or pun only this business could own.
+3. Typographic — the words themselves are the image.
+4. Wild card — something no small business would normally dare: surreal, huge scale, funny or strange. Still unmistakably about them.
+${avoid.length ? `\nThese were already shown; go somewhere else entirely: ${avoid.join('; ')}.\n` : ''}
+For each, "image" describes the finished piece for an image model: what we see, the composition, the medium and texture, the palette, the light, and how the type is drawn and where it sits. One line of the words is the headline, set big; the rest small.`,
+      },
+    ],
+    IDEAS_SCHEMA,
+  )
+  const words = (r.words ?? '').trim().slice(0, 400)
+  const concepts = (r.concepts ?? []).filter((c) => c?.image).slice(0, 4)
+  if (!concepts.length || !words) throw new Nb3Error('Couldn’t come up with ideas for that. Try saying a little more about it.')
   const aspect = nearestNb3Ratio(sheetRatio(spec))
-  const prompt = [
-    `Design a print-ready ${productLine(spec)}.`,
-    brief,
-    FLAT,
-    marginLine(spec, aspect),
-    'One strong headline, one main picture, supporting details below. Spell every word exactly as given; invent nothing that reads as a real phone number or web address unless given.',
-  ].join('\n\n')
-  const r = await nb3(ctx.apiKey, {
-    input: prompt,
-    response_format: { type: 'image', aspect_ratio: aspect, image_size: '2K', mime_type: 'image/png' },
-  })
-  const img = r.images[0]
-  if (!img) throw new Nb3Error(r.text ? `Nano Banana 3 didn’t draw: ${r.text.slice(0, 200)}` : 'Nano Banana 3 returned no image. Try again.')
-  const rawJpeg = await printJpeg(img.data)
-  const sheet = await cropToSheet(rawJpeg, spec)
-  const [rawStored, flatStored] = await Promise.all([
-    storeImage(rawJpeg, ctx.userId, 'pages'),
-    sheet.cropped ? storeImage(await printJpeg(sheet.buffer), ctx.userId, 'pages') : null,
-  ])
-  const flat = flatStored ?? rawStored
-  return { rawUrl: rawStored.url, flatUrl: flat.url, width: sheet.width, height: sheet.height, cents: r.cents }
+  const drawn = await Promise.all(
+    concepts.map(async (c): Promise<(Idea & { cents: number }) | null> => {
+      try {
+        const out = await nb3(ctx.apiKey, {
+          input: `${c.image}\n\nThe only words on it: ${words}. Spell them exactly.\n${marginLine(spec, aspect)}`,
+          response_format: { type: 'image', aspect_ratio: aspect, image_size: '1K', mime_type: 'image/jpeg' },
+        })
+        const img = out.images[0]
+        if (!img) return null
+        const stored = await storeImage(img.data, ctx.userId, 'pages')
+        return { id: nanoid(8), name: c.name.slice(0, 40), pitch: String(c.pitch ?? '').slice(0, 200), concept: c.image.slice(0, 2000), words, url: stored.url, width: stored.width, height: stored.height, cents: out.cents }
+      } catch {
+        return null
+      }
+    }),
+  )
+  const ok = drawn.filter((d): d is Idea & { cents: number } => !!d)
+  if (!ok.length) throw new Nb3Error('Nano Banana 3 couldn’t draw these. Try again.')
+  return { ideas: ok.map(({ cents, ...i }) => (void cents, i)), cents: ok.reduce((n, d) => n + d.cents, 0) }
 }
 
 // ---------------------------------------------------------------------------
-// Split
+// Develop: the chosen idea, at 2K, in layers
 // ---------------------------------------------------------------------------
 
 interface PlannedLayer {
@@ -159,11 +224,11 @@ const PLAN_SCHEMA: Schema = {
 }
 
 const PLAN_PROMPT = `You are preparing a finished print design so a person can edit it one piece at a time.
-List the foreground elements they'd want to change or move on their own, from bottom to top, at most 3.
+List the foreground elements they'd want to change or move on their own, from bottom to top, at most 4.
 - Text goes in at most 2 "words" elements: the headline on its own; everything else together, unless it sits far away from the rest.
+- Words that are part of the picture itself — mown into grass, written in flour, painted on a wall — belong to the picture: don't list them as words.
 - A logo or brand mark drawn as a graphic is "mark". A brand name set in plain type is words.
-- The main photo or illustration is "image".
-- Frames, borders, textures, ornaments and flourishes stay in the background: never list them.`
+- A photo or illustration that sits on the page as an object is "image". A scene that fills the whole page is the background: don't list it. Frames, panels, textures and ornaments are background too.`
 
 async function planLayers(apiKey: string, design: Buffer): Promise<PlannedLayer[]> {
   const small = await sharp(design).resize({ width: 1024, height: 1024, fit: 'inside' }).jpeg({ quality: 88 }).toBuffer()
@@ -175,57 +240,115 @@ async function planLayers(apiKey: string, design: Buffer): Promise<PlannedLayer[
     )
     const layers = (r.layers ?? [])
       .filter((l) => l && typeof l.name === 'string' && ['image', 'words', 'mark'].includes(l.kind))
-      .slice(0, 3)
+      .slice(0, 4)
       .map((l) => ({ name: l.name.slice(0, 40), kind: l.kind, describe: String(l.describe ?? '').slice(0, 400) }))
     if (layers.length) return layers
   } catch {
     // A plan is an aid: without one the split still has a sensible default.
   }
-  return [
-    { name: 'Picture', kind: 'image', describe: 'The main photo or illustration.' },
-    { name: 'Words', kind: 'words', describe: 'All the text on the design.' },
-  ]
+  return [{ name: 'Words', kind: 'words', describe: 'All the text on the design.' }]
 }
 
-export async function splitLayers(ctx: LayerCtx, rawUrl: string, spec: PrintSpec): Promise<{ layers: Layer[]; width: number; height: number; cents: number }> {
-  const raw = await fetchOwnImage(rawUrl)
-  const { width, height } = await dimensions(raw)
-  const plan = await planLayers(ctx.apiKey, raw)
-  const aspect = nearestNb3Ratio(width / height)
-  const prompt = [
-    `Decompose this print design into ${plan.length + 1} full-canvas layers. Keep every element at its exact original position, size and appearance.`,
-    'Layer 0 — Background: everything except the elements below. Remove those elements and fill the space behind them naturally, continuing colors, textures, frames and patterns. No text at all on this layer.',
-    ...plan.map((l, i) => `Layer ${i + 1} — ${l.name}: ${l.describe}`),
-    'Return the layers in this order, one image per layer. Each layer after layer 0 holds only its element, on a transparent background.',
-  ].join('\n')
-  const input = await sharp(raw).png().toBuffer()
-  const r = await nb3(ctx.apiKey, {
-    input: [imagePart(input, 'image/png'), { type: 'text', text: prompt }],
-    generation_config: { thinking_level: 'high' },
-    response_format: { type: 'image', aspect_ratio: aspect, image_size: '2K', mime_type: 'image/png' },
+/**
+ * The chosen idea, made real: upscaled to 2K and split into layers, in parallel.
+ *
+ * The split runs on the 1K original with minimal thinking (about 30 s; a 2K split
+ * with high thinking took 2–3 minutes). It is used for *where* each piece is — its
+ * alpha — while every visible pixel comes from the 2K upscale of the same image. The
+ * background is the upscale wherever nothing was lifted off it and the model's
+ * filled-in background only under the pieces, blended, so the layers rebuild the
+ * design almost exactly.
+ */
+export async function develop(ctx: LayerCtx, ideaUrl: string, spec: PrintSpec) {
+  const lo = await fetchOwnImage(ideaUrl)
+  const loJpeg = await sharp(lo).jpeg({ quality: 94 }).toBuffer()
+  const { width: lw, height: lh } = await dimensions(lo)
+  const aspect = nearestNb3Ratio(lw / lh)
+
+  const upscaleCall = nb3(ctx.apiKey, {
+    input: [imagePart(loJpeg, 'image/jpeg')],
+    generation_config: { image_config: { task: 'upscale' } },
+    response_format: { type: 'image', image_size: '2K', mime_type: 'image/png' },
   })
-  if (r.images.length < 2) throw new Nb3Error('Nano Banana 3 couldn’t pull this design apart. Try again, or try a design with clearer pieces.')
+  const splitCall = (async () => {
+    const plan = await planLayers(ctx.apiKey, lo)
+    const prompt = [
+      `Decompose this print design into ${plan.length + 1} full-canvas layers. Keep every element at its exact original position, size and appearance.`,
+      'Layer 0 — Background: everything except the elements below, with them removed and the space behind them filled in naturally, continuing colors, textures, panels and the scene. No loose text on this layer.',
+      ...plan.map((l, i) => `Layer ${i + 1} — ${l.name}: ${l.describe}`),
+      'Return the layers in this order, one image per layer. Each layer after layer 0 holds only its element, on a transparent background.',
+    ].join('\n')
+    const r = await nb3(ctx.apiKey, {
+      input: [imagePart(loJpeg, 'image/jpeg'), { type: 'text', text: prompt }],
+      generation_config: { thinking_level: 'minimal' },
+      response_format: { type: 'image', aspect_ratio: aspect, image_size: '1K', mime_type: 'image/png' },
+    })
+    return { plan, r }
+  })()
+  const [up, { plan, r: split }] = await Promise.all([upscaleCall, splitCall])
+  if (split.images.length < 2) throw new Nb3Error('Nano Banana 3 couldn’t pull this design apart. Try again.')
 
-  const crop = centerCrop(width / height, sheetRatio(spec))
-  const sw = Math.round(crop.w * width)
-  const sh = Math.round(crop.h * height)
-  const region = { left: Math.round(crop.x * width), top: Math.round(crop.y * height), width: sw, height: sh }
-  const toSheet = (img: Buffer) => sharp(img).resize(width, height, { fit: 'fill' }).extract(region).png().toBuffer()
+  const hi = up.images[0]?.data ?? lo
+  const { width: W, height: H } = await dimensions(hi)
+  const N = W * H
+  const HI = new Uint8Array(await sharp(hi).removeAlpha().raw().toBuffer())
+  const alphaOf = async (img: Buffer) => {
+    const a = await sharp(img).resize(W, H, { fit: 'fill' }).ensureAlpha().extractChannel(3).raw().toBuffer()
+    const out = new Uint8Array(a.buffer, a.byteOffset, N)
+    for (let i = 0; i < N; i++) if (out[i] < ALPHA_EMPTY) out[i] = 0
+    return out
+  }
+  const fgAlpha = await Promise.all(split.images.slice(1).map((im) => alphaOf(im.data)))
+  const BG = new Uint8Array(await sharp(split.images[0].data).resize(W, H, { fit: 'fill' }).removeAlpha().raw().toBuffer())
 
-  const out = await Promise.all(
-    r.images.map(async (img, i): Promise<Layer | null> => {
-      const full = await toSheet(img.data)
-      if (i === 0) {
-        const bg = await printJpeg(await sharp(full).flatten({ background: '#ffffff' }).toBuffer())
-        return { id: nanoid(8), name: 'Background', kind: 'background', url: (await storeImage(bg, ctx.userId, 'assets')).url, box: { x: 0, y: 0, w: 1, h: 1 }, edits: 0 }
+  const union = new Uint8Array(N)
+  for (const a of fgAlpha) for (let i = 0; i < N; i++) if (a[i] > union[i]) union[i] = a[i]
+  const soft = await sharp(Buffer.from(union.buffer), { raw: { width: W, height: H, channels: 1 } }).blur(3).raw().toBuffer()
+  const bgOut = Buffer.alloc(N * 3)
+  for (let i = 0, j = 0; i < N; i++, j += 3) {
+    const w = Math.min(1, Math.max(soft[i], union[i]) / 96)
+    bgOut[j] = HI[j] + (BG[j] - HI[j]) * w
+    bgOut[j + 1] = HI[j + 1] + (BG[j + 1] - HI[j + 1]) * w
+    bgOut[j + 2] = HI[j + 2] + (BG[j + 2] - HI[j + 2]) * w
+  }
+
+  const crop = centerCrop(W / H, sheetRatio(spec))
+  const sw = Math.round(crop.w * W)
+  const sh = Math.round(crop.h * H)
+  const region = { left: Math.round(crop.x * W), top: Math.round(crop.y * H), width: sw, height: sh }
+
+  const hiJpeg = await printJpeg(await sharp(HI, { raw: { width: W, height: H, channels: 3 } }).png().toBuffer())
+  const [rawStored, flatStored, bgStored] = await Promise.all([
+    storeImage(hiJpeg, ctx.userId, 'pages'),
+    storeImage(await printJpeg(await sharp(hiJpeg).extract(region).toBuffer()), ctx.userId, 'pages'),
+    storeImage(await printJpeg(await sharp(bgOut, { raw: { width: W, height: H, channels: 3 } }).extract(region).png().toBuffer()), ctx.userId, 'assets'),
+  ])
+  const background: Layer = { id: nanoid(8), name: 'Background', kind: 'background', url: bgStored.url, box: { x: 0, y: 0, w: 1, h: 1 }, edits: 0 }
+
+  const pieces = await Promise.all(
+    fgAlpha.map(async (a, k): Promise<Layer | null> => {
+      const rgba = Buffer.alloc(N * 4)
+      for (let i = 0, j = 0, q = 0; i < N; i++, j += 3, q += 4) {
+        if (!a[i]) continue
+        rgba[q] = HI[j]
+        rgba[q + 1] = HI[j + 1]
+        rgba[q + 2] = HI[j + 2]
+        rgba[q + 3] = a[i]
       }
+      const full = await sharp(rgba, { raw: { width: W, height: H, channels: 4 } }).extract(region).png().toBuffer()
       const piece = await trimToLayer(full, sw, sh, ctx.userId)
-      if (!piece) return null
-      const planned = plan[i - 1]
-      return { id: nanoid(8), name: planned?.name ?? `Element ${i}`, kind: planned?.kind ?? 'image', url: piece.url, box: piece.box, edits: 0 }
+      const planned = plan[k]
+      return piece ? { id: nanoid(8), name: planned?.name ?? `Piece ${k + 1}`, kind: planned?.kind ?? 'image', url: piece.url, box: piece.box, edits: 0 } : null
     }),
   )
-  return { layers: out.filter((l): l is Layer => !!l), width: sw, height: sh, cents: r.cents }
+  return {
+    layers: [background, ...pieces.filter((l): l is Layer => !!l)],
+    width: sw,
+    height: sh,
+    rawUrl: rawStored.url,
+    flatUrl: flatStored.url,
+    cents: up.cents + split.cents,
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -673,11 +796,11 @@ async function slimRasters(svg: string): Promise<string> {
   return out
 }
 
-export async function liveType(ctx: LayerCtx, spec: PrintSpec, brief: string): Promise<{ svg: string; width: number; height: number; cents: number }> {
+export async function liveType(ctx: LayerCtx, spec: PrintSpec, idea: Pick<Idea, 'concept' | 'words'>): Promise<{ svg: string; width: number; height: number; cents: number }> {
   const aspect = nearestNb3Ratio(sheetRatio(spec))
   const prompt = [
-    `Design a print-ready ${productLine(spec)} as layered SVG.`,
-    brief,
+    `As layered SVG: ${idea.concept}`,
+    `The only words on it: ${idea.words}. Spell them exactly.`,
     FLAT,
     marginLine(spec, aspect),
     'Every word must be live SVG <text> in a named Google Font. Photos and illustrations may be embedded images; the background, frames and ornaments should be vector where you can.',

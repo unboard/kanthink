@@ -48,6 +48,9 @@ export interface LayerProject {
   mode: 'layers' | 'type'
   /** The design as first drawn, before any split. */
   flatUrl?: string
+  /** The concepts offered for this brief; the one chosen is `ideaId`. */
+  ideas?: Idea[]
+  ideaId?: string
   /** The model's uncropped frame; the split runs against it so layers register exactly. */
   rawUrl?: string
   layers: Layer[]
@@ -81,6 +84,21 @@ export const LAYER_PROMPT: Record<LayerKind, { placeholder: string; action: stri
   image: { placeholder: 'Swap it for… e.g. a stack of blueberry muffins', action: 'Swap picture' },
   mark: { placeholder: 'Change it… e.g. make the logo navy', action: 'Change logo' },
   background: { placeholder: 'Restyle it… e.g. deep navy with gold flecks for the holidays', action: 'Restyle background' },
+}
+
+/** One of the four concepts drawn for a brief, at 1K, before anything is chosen. */
+export interface Idea {
+  id: string
+  name: string
+  /** One line for the card. */
+  pitch: string
+  /** What the image model was told: the full visual description. */
+  concept: string
+  /** The words on the piece, exactly. */
+  words: string
+  url: string
+  width: number
+  height: number
 }
 
 /** Products offered in Layers: single-sided pieces where a split reads clearly. */
