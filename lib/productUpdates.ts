@@ -35,6 +35,13 @@ export const PRODUCT_UPDATE_KIND_LABELS: Record<ProductUpdateKind, string> = {
 
 export const PRODUCT_UPDATES: ProductUpdate[] = [
   {
+    id: 'kan-makes-videos-and-uses-named-models',
+    date: '2026-12-11',
+    kind: 'capability',
+    title: 'Kan makes videos, and uses the model you name',
+    body: 'Ask Kan for a video and it makes a 3–15 second clip with sound (Gemini Omni) that plays right in the chat. Say "use GPT-6.3 Astra to write…" and that model writes it.',
+  },
+  {
     id: 'share-build-with-model',
     date: '2026-12-11',
     kind: 'capability',

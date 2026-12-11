@@ -266,7 +266,7 @@ const suggestTool: AgentTool = {
 
 export const claudeCodeTool: AgentTool = {
   name: 'hand_to_claude_code',
-  description: 'Hand work to Claude Code by putting a card in the Work channel\'s "Do these" column, where Claude Code picks it up. Use this for anything bigger than the app playground can do well: a real multi-screen product, 3D, a game, a change to Kanthink itself, an integration, anything needing a server, a database or many files. (The /mow, /catlife and /print "super apps" were all built this way because the playground would have struggled.) Use build_app only for a single-screen tool or a quick prototype. Write the brief so Claude Code can start without asking: the goal, who it is for, what done looks like, and every requirement the user gave. Only when the user asks for it to be built or handed off.',
+  description: 'Hand work to Claude Code by putting a card in the Work channel\'s "Do these" column, where Claude Code picks it up. Use this for anything bigger than the app playground can do well: a real multi-screen product, 3D, a game, a change to Kanthink itself, an integration, anything needing a server, a database or many files. (The /mow, /catlife and /print "super apps" were all built this way because the playground would have struggled.) Use build_app only for a single-screen tool or a quick prototype. Never for a video, an image or anything to render: Claude Code does not make media (use make_video). Write the brief so Claude Code can start without asking: the goal, who it is for, what done looks like, and every requirement the user gave. Only when the user asks for it to be built or handed off.',
   input_schema: {
     type: 'object',
     properties: {
@@ -436,8 +436,96 @@ const publishAppTool: AgentTool = {
   },
 }
 
+/**
+ * Make a short video. Kanthink had no way to: asked for one, Kan used to hand
+ * "render the video" to Claude Code, which can't either, and the person waited on
+ * nothing. Gemini Omni makes it in the same turn, and the trace line links to it.
+ */
+const makeVideoTool: AgentTool = {
+  name: 'make_video',
+  description: 'Make a short video clip (3–15 seconds, with sound) from a prompt, with Gemini Omni 1.2 Flash, and show it. This is the only way to make a video: GPT models, Astra included, can write a video prompt or watch a video but cannot make one, and Claude Code doesn\'t render video, so never hand a video to Claude Code. If they asked for a particular model, use it for the prompt (use_model), then make the video here and say which model did which part. Write the prompt like a director: subject, action, camera, style, sound. Costs roughly 7¢ a second at 720p; default 10 seconds unless they say. Takes about a minute.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      prompt: { type: 'string', description: 'The full video prompt.' },
+      title: { type: 'string', description: 'A short name for the clip.' },
+      seconds: { type: 'number', description: '3 to 15. Default 10.' },
+      aspect: { type: 'string', enum: ['16:9', '9:16'], description: '16:9 landscape (default) or 9:16 for phones.' },
+    },
+    required: ['prompt', 'title'],
+  },
+  kind: 'write',
+  running: (i) => `Making the video ${quote(String(i.title ?? ''))} with Gemini Omni`,
+  async run(input, ctx) {
+    const [{ resolveProviderKeys }, { generateVideo, VIDEO_MODEL_LABEL }, { uploadVideoToCloudinary }] = await Promise.all([
+      import('@/lib/ai/keys'), import('@/lib/ai/videoGeneration'), import('@/lib/cloudinary'),
+    ])
+    const { keys } = await resolveProviderKeys(ctx.userId)
+    if (!keys.google) return { content: 'No Google key, and video is made with Gemini Omni (Google). Tell them to add a Gemini key in settings to make videos.', isError: true, label: 'No Google key for video' }
+    const title = String(input.title || 'Video').slice(0, 80)
+    const seconds = typeof input.seconds === 'number' ? input.seconds : 10
+    try {
+      const v = await generateVideo(keys.google.apiKey, { prompt: String(input.prompt), seconds, aspect: input.aspect === '9:16' ? '9:16' : '16:9' }, AbortSignal.timeout(240_000))
+      const up = await uploadVideoToCloudinary(v.data, `kanthink/videos/${ctx.userId}`)
+      return {
+        content: `Made "${title}" (${Math.round(seconds)}s, ${VIDEO_MODEL_LABEL}). It plays right under your reply; its link: ${up.url}`,
+        label: `Made the video ${quote(title)}`,
+        href: up.url,
+      }
+    } catch (err) {
+      return { content: `The video didn't come out: ${err instanceof Error ? err.message : 'unknown error'}. Say what went wrong plainly; offer to try again.`, isError: true, label: 'The video didn’t come out' }
+    }
+  },
+}
+
+/** Words they might use for a model, matched against the catalog: "Astra", "gpt 6.3 astra", "sonnet". */
+async function findNamedModel(name: string) {
+  const { MODEL_CATALOG } = await import('@/lib/ai/modelCatalog')
+  const want = name.toLowerCase().replace(/[^a-z0-9.]+/g, ' ').trim()
+  const all = MODEL_CATALOG.flatMap((g) => g.models.map((m) => ({ provider: g.provider, model: m.model, label: m.label })))
+  const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9.]+/g, ' ').trim()
+  return all.find((m) => norm(m.model) === want || norm(m.label) === want)
+    ?? all.find((m) => norm(m.label).includes(want) || norm(m.model).includes(want))
+    ?? all.find((m) => want.split(' ').filter((w) => w.length > 2).every((w) => norm(m.label).includes(w) || norm(m.model).includes(w)))
+    ?? null
+}
+
+/**
+ * Run one step on the model they named. Kan's own chat runs on one model; asked to
+ * "use Astra to write X", it used to say it couldn't switch and write X itself.
+ */
+const useModelTool: AgentTool = {
+  name: 'use_model',
+  description: 'Have a specific AI model do one piece of writing or thinking, when they name a model ("use GPT-6.3 Astra to write…", "ask Gemini…"). Pass the model as they named it and the full instruction; you get its answer back word for word and should show it, saying which model wrote it. Text only: for a video use make_video, for an app build_app.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      model: { type: 'string', description: 'The model as they named it, e.g. "GPT-6.3 Astra" or "gemini 4 neon".' },
+      prompt: { type: 'string', description: 'The complete instruction for that model, with everything it needs.' },
+    },
+    required: ['model', 'prompt'],
+  },
+  kind: 'read',
+  running: (i) => `Asking ${String(i.model ?? 'the model')}`,
+  async run(input, ctx) {
+    const found = await findNamedModel(String(input.model ?? ''))
+    if (!found) return { content: `No model called "${input.model}" in Kanthink's catalog. Say so and name the closest ones.`, isError: true, label: 'Didn’t know that model' }
+    const { getLLMClientForUser } = await import('@/lib/ai/llm')
+    const { client, error } = await getLLMClientForUser(ctx.userId, { provider: found.provider, model: found.model })
+    const { resolveProviderKeys } = await import('@/lib/ai/keys')
+    const { keys } = await resolveProviderKeys(ctx.userId)
+    if (!client || !keys[found.provider]) return { content: `${found.label} needs a ${found.provider} key, which they don't have set${error ? ` (${error})` : ''}. Say so plainly.`, isError: true, label: `No key for ${found.label}` }
+    try {
+      const r = await client.complete([{ role: 'user', content: String(input.prompt).slice(0, 20000) }], { maxTokens: 4000 })
+      return { content: `${found.label} wrote:\n\n${r.content}`, label: `${found.label} wrote it` }
+    } catch (err) {
+      return { content: `${found.label} failed: ${err instanceof Error ? err.message : 'unknown error'}`, isError: true, label: `${found.label} failed` }
+    }
+  },
+}
+
 export function agentTools(ctx: Pick<ToolContext, 'readable' | 'isAdmin'>): AgentTool[] {
-  const tools = [nowTool, ...voiceTools(), publishAppTool, ...studioTools(), ...approvalTools, suggestTool]
+  const tools = [nowTool, ...voiceTools(), publishAppTool, ...studioTools(), ...approvalTools, makeVideoTool, useModelTool, suggestTool]
   if (ctx.readable.includes(WORK_CHANNEL_ID)) tools.splice(1, 0, claudeCodeTool)
   return ctx.isAdmin ? tools : tools.filter((t) => t.name !== 'query_mixpanel')
 }

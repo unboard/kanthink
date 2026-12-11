@@ -23,6 +23,16 @@ export function isCloudinaryConfigured(): boolean {
   );
 }
 
+/** A finished video (a generated clip), as an MP4 anyone with the link can play. */
+export async function uploadVideoToCloudinary(buffer: Buffer, folder = 'kanthink/videos'): Promise<{ url: string; publicId: string }> {
+  return new Promise((resolve, reject) => {
+    cloudinary.uploader.upload_stream({ folder, resource_type: 'video' }, (error, result) => {
+      if (error || !result) return reject(error ?? new Error('No result from Cloudinary'));
+      resolve({ url: result.secure_url, publicId: result.public_id });
+    }).end(buffer);
+  });
+}
+
 export async function uploadImageToCloudinary(
   buffer: Buffer,
   options?: { cardId?: string }

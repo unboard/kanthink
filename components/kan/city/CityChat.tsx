@@ -449,6 +449,10 @@ export const CityChat = forwardRef<CityChatHandle, {
                     </div>
                   )}
                   {t.error && <p className="text-[13px] text-rose-300">{t.error}</p>}
+                  {/* A video Kan made plays right here, not behind a link. */}
+                  {(t.role === 'kan' ? t.steps : []).filter((x) => x.href && /\/video\/upload\/.+\.mp4$/i.test(x.href)).map((x) => (
+                    <video key={x.href} src={x.href} controls playsInline className="w-full rounded-xl border border-white/10 bg-black" />
+                  ))}
                   {t.links?.map((l) => (
                     <a key={l.url} href={l.url} target="_blank" rel="noreferrer" className="flex items-center gap-1.5 text-[12.5px] text-violet-300 hover:text-violet-200"><ExternalLink className="h-3.5 w-3.5 flex-shrink-0" /> <span className="truncate">{l.title}</span></a>
                   ))}
