@@ -233,6 +233,7 @@ export async function POST(req: NextRequest) {
       await actOnShare(userId, cardId, {
         intent: INTENTS.find((i) => i === sp.intent),
         effort: EFFORTS.find((e) => e === sp.effort),
+        modelId: typeof sp.modelId === 'string' ? sp.modelId.slice(0, 60) : undefined,
         briefFirst: sp.briefFirst === true,
         emailThoughts: sp.emailThoughts === true,
         explainer: sp.explainer === true,

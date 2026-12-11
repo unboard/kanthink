@@ -37,17 +37,17 @@ describe('resolveSurfaceModel', () => {
 
   it('lets an area override the default', () => {
     const resolved = resolveSurfaceModel(
-      prefs({ default: 'google:gemini-3.8-flash', overrides: { automations: 'openai:gpt-6.2-astra' } }),
+      prefs({ default: 'google:gemini-3.8-flash', overrides: { automations: 'openai:gpt-6.3-astra' } }),
       'automations',
       bothKeys,
     )
-    expect(resolved).toMatchObject({ provider: 'openai', model: 'gpt-6.2-astra' })
+    expect(resolved).toMatchObject({ provider: 'openai', model: 'gpt-6.3-astra' })
   })
 
   it('leaves other areas on the default when one is overridden', () => {
     const preferences = prefs({
       default: 'google:gemini-3.8-flash',
-      overrides: { automations: 'openai:gpt-6.2-astra' },
+      overrides: { automations: 'openai:gpt-6.3-astra' },
     })
     expect(resolveSurfaceModel(preferences, 'chat', bothKeys)).toMatchObject({
       model: 'gemini-3.8-flash',
@@ -61,10 +61,10 @@ describe('resolveSurfaceModel', () => {
   })
 
   it('says so when the chosen provider has no key, instead of quietly substituting', () => {
-    const resolved = resolveSurfaceModel(prefs({ default: 'openai:gpt-6.2-astra' }), 'chat', googleOnly)
+    const resolved = resolveSurfaceModel(prefs({ default: 'openai:gpt-6.3-astra' }), 'chat', googleOnly)
     expect(resolved?.provider).toBe('google')
     expect(resolved?.fellBack).toBe(true)
-    expect(resolved?.requested).toEqual({ provider: 'openai', model: 'gpt-6.2-astra' })
+    expect(resolved?.requested).toEqual({ provider: 'openai', model: 'gpt-6.3-astra' })
   })
 
   it('does not claim a fallback when there was no preference to fall back from', () => {

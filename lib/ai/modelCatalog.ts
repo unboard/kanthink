@@ -62,7 +62,7 @@ export const MODEL_CATALOG: ProviderGroup[] = [
     defaultModel: 'gpt-6.1-terra',
     keyUrl: 'https://platform.openai.com/api-keys',
     models: [
-      { model: 'gpt-6.2-astra', label: 'GPT-6.2 Astra', blurb: 'Most capable. The hardest end-to-end work.', pricing: { input: 8, output: 40 } },
+      { model: 'gpt-6.3-astra', label: 'GPT-6.3 Astra', blurb: 'Most capable. The hardest end-to-end work.', pricing: { input: 8, output: 40 } },
       { model: 'gpt-6.2-sol', label: 'GPT-6.2 Sol', blurb: 'Everyday flagship for coding and agents.', pricing: { input: 2, output: 10 } },
       { model: 'gpt-6.1-terra', label: 'GPT-6.1 Terra', blurb: 'Balances intelligence and cost.', pricing: { input: 1, output: 5 } },
       { model: 'gpt-6-luna', label: 'GPT-6 Luna', blurb: 'Very cheap and quick. Good default for chat.', pricing: { input: 0.1, output: 0.5 } },

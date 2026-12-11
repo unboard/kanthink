@@ -35,6 +35,20 @@ export const PRODUCT_UPDATE_KIND_LABELS: Record<ProductUpdateKind, string> = {
 
 export const PRODUCT_UPDATES: ProductUpdate[] = [
   {
+    id: 'share-build-with-model',
+    date: '2026-12-11',
+    kind: 'capability',
+    title: 'Pick the model when you share to make or recreate',
+    body: 'The share sheet has a Build with choice under the effort buttons, and a recreation now takes its look from what you shared instead of inventing a new one.',
+  },
+  {
+    id: 'gpt-6-3-astra',
+    date: '2026-12-11',
+    kind: 'capability',
+    title: 'GPT-6.3 Astra is in the model pickers',
+    body: 'OpenAI’s newest model replaces GPT-6.2 Astra at the same price; anything set to 6.2 Astra now uses 6.3.',
+  },
+  {
     id: 'apps-design-their-own-look',
     date: '2026-12-11',
     kind: 'capability',
@@ -46,7 +60,7 @@ export const PRODUCT_UPDATES: ProductUpdate[] = [
     date: '2026-12-11',
     kind: 'workflow',
     title: 'Edit and ⋯ on every app',
-    body: 'An open app now has one bar: Edit opens the drawer where you say what to change (it was “Change this app”), and ⋯ holds Publish, Restart, the public link and its card.',
+    body: 'An open app now has one bar: Edit opens the drawer where you say what to change (it was “Change this app”), and ⋯ holds Publish, Restart, App settings, the public link, its card and Delete.',
   },
   {
     id: 'print-canvas',

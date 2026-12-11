@@ -584,6 +584,13 @@ const RESPONSE_SCHEMA: { type: 'object'; properties: Record<string, unknown>; re
   required: ['title', 'summary', 'code', 'notes', 'designNotes', 'dependencies', 'requirements'],
 };
 
+/** What a shared source asks of the art direction, said as the owner's own direction. */
+function sourceLook(from: GenerateRequest['lookFrom']): string | null {
+  if (from === 'recreate') return 'This is a recreation of something they shared. The look is not yours to invent: match the original as closely as you can tell from the attached images and the description in the thread (layout, colors, type, spacing, corners, icon style, motion), choosing the nearest faces and the exact colors you can see. Fidelity beats taste here.'
+  if (from === 'make') return 'This is their own version of something they shared. Take the visual language from the original (its layout idea, palette, type feel and details, from the attached images and the description in the thread) and keep it recognizable, adapting only where their version needs it.'
+  return null
+}
+
 /** A first build also returns its art direction, so the look is the builder's own. */
 const ART_RESPONSE_SCHEMA = {
   ...RESPONSE_SCHEMA,
@@ -622,6 +629,13 @@ export interface GenerateRequest {
    * the thread shows only its one-line label.
    */
   pass?: StylePass;
+  /**
+   * The look comes from something they shared, not from the builder's own taste.
+   * `recreate` matches it as closely as one page can; `make` takes its visual
+   * language. Either way the "don't repeat your recent looks" steer is off: the
+   * source decides. Server callers only (shares).
+   */
+  lookFrom?: 'recreate' | 'make';
 }
 
 /**
@@ -1081,7 +1095,7 @@ async function runGeneration(
   // The looks this person's recent apps already have, so a new one goes somewhere
   // else. Without this a model with a favorite (warm paper and a serif, say) hands
   // every app the same one, and the portfolio ends up as samey as the old catalog.
-  const takenLooks: TakenLook[] = artDirects
+  const takenLooks: TakenLook[] = artDirects && !body.lookFrom
     ? await db
         .select({ title: playgroundApps.title, style: playgroundApps.style })
         .from(playgroundApps)
@@ -1253,7 +1267,7 @@ ${body.prompt}${imageNote}${iterationReminder}`;
   const runtimeSection = buildRuntimeSection(seeded.deps)
     + (canvasApp ? `\n\n${CANVAS_PROMPT}` : '')
     + (smallGame ? `\n\n${GAME_PROMPT}` : '')
-    + (resolvedStyle ? `\n\n${stylePrompt(resolvedStyle)}` : artDirects ? `\n\n${artDirectionPrompt(null, takenLooks)}` : '')
+    + (resolvedStyle ? `\n\n${stylePrompt(resolvedStyle)}` : artDirects ? `\n\n${artDirectionPrompt(sourceLook(body.lookFrom), takenLooks)}` : '')
     + `\n\n${paymentContract(payments.settings)}`;
 
   // Claude's adaptive thinking has no separate budget: it spends from max_tokens, so

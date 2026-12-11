@@ -1,5 +1,6 @@
 'use client'
 
+import { PLAYGROUND_MODELS } from '@/lib/playground/models'
 import { useEffect, useRef, useState, Suspense, useMemo, useCallback } from 'react'
 import { useSearchParams } from 'next/navigation'
 import Link from 'next/link'
@@ -31,6 +32,9 @@ const INTENTS: { id: Intent; emoji: string; label: string; does: string; hint: s
   { id: 'understand', emoji: '🤔', label: 'Help me understand it', does: 'Kan explains it, and can make you something to learn it with.', hint: 'What’s confusing?', action: 'Explain it' },
 ]
 
+/** The build models, for "Build with": Auto lets the effort pick. */
+const MODEL_CHOICES = PLAYGROUND_MODELS.filter((m) => m.id !== 'auto')
+
 const EFFORT: { id: Effort; label: string; cost: string; blurb: string }[] = [
   { id: 'quick', label: 'Quick', cost: '~5¢', blurb: 'A fast first pass' },
   { id: 'solid', label: 'Solid', cost: '~15¢', blurb: 'A stronger model' },
@@ -39,7 +43,7 @@ const EFFORT: { id: Effort; label: string; cost: string; blurb: string }[] = [
 
 /** What they picked last time, so the sheet opens the way they usually use it. */
 const LAST_KEY = 'kanthink-share-last'
-function readLast(): { intent?: Intent; effort?: Effort; briefFirst?: boolean; emailThoughts?: boolean } {
+function readLast(): { intent?: Intent; effort?: Effort; modelId?: string; briefFirst?: boolean; emailThoughts?: boolean } {
   try { return JSON.parse(localStorage.getItem(LAST_KEY) || '{}') } catch { return {} }
 }
 function writeLast(v: object) {
@@ -77,6 +81,7 @@ function SaveContent() {
   const [last] = useState(readLast)
   const [intent, setIntent] = useState<Intent | null>(() => (INTENTS.some((i) => i.id === last.intent) ? last.intent! : null))
   const [effort, setEffort] = useState<Effort>(() => (EFFORT.some((e) => e.id === last.effort) ? last.effort! : 'solid'))
+  const [modelId, setModelId] = useState(() => (MODEL_CHOICES.some((m) => m.id === last.modelId) ? last.modelId! : ''))
   const [briefFirst, setBriefFirst] = useState(() => last.briefFirst === true)
   const [emailThoughts, setEmailThoughts] = useState(() => last.emailThoughts === true)
   const [explainer, setExplainer] = useState(() => last.intent === 'understand')
@@ -196,7 +201,7 @@ function SaveContent() {
   const handleSave = useCallback(() => {
     setState('saving')
     setError('')
-    writeLast({ intent: intent ?? undefined, effort, briefFirst, emailThoughts })
+    writeLast({ intent: intent ?? undefined, effort, modelId: modelId || undefined, briefFirst, emailThoughts })
 
     fetch('/api/inbox', {
       method: 'POST',
@@ -211,7 +216,7 @@ function SaveContent() {
         rememberDestination,
         share: intent ? {
           intent,
-          ...(intent === 'make' || intent === 'recreate' ? { effort, briefFirst } : { emailThoughts, explainer }),
+          ...(intent === 'make' || intent === 'recreate' ? { effort, briefFirst, ...(modelId ? { modelId } : {}) } : { emailThoughts, explainer }),
         } : undefined,
       }),
     })
@@ -236,7 +241,7 @@ function SaveContent() {
         setError(err.message || 'Failed to save')
         setState('error')
       })
-  }, [intent, effort, briefFirst, emailThoughts, explainer, url, text, title, note, channelId, columnId, rememberDestination])
+  }, [intent, effort, modelId, briefFirst, emailThoughts, explainer, url, text, title, note, channelId, columnId, rememberDestination])
 
   const handleDone = () => {
     try {
@@ -393,6 +398,17 @@ function SaveContent() {
                               </button>
                             ))}
                           </div>
+                          <label className="mb-3 flex items-center gap-2 text-[12px] text-neutral-400">
+                            <span className="flex-shrink-0">Build with</span>
+                            <select
+                              value={modelId}
+                              onChange={(e) => setModelId(e.target.value)}
+                              className="min-w-0 flex-1 rounded-lg border border-neutral-800 bg-neutral-950/60 px-2 py-1.5 text-[13px] text-neutral-100 focus:border-violet-500 focus:outline-none"
+                            >
+                              <option value="">Auto, by effort</option>
+                              {MODEL_CHOICES.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+                            </select>
+                          </label>
                           <Check checked={briefFirst} onChange={setBriefFirst} label="Send me a brief before you build" sub="By email and in Kan's chat, with a Build it button" />
                         </div>
                       )}

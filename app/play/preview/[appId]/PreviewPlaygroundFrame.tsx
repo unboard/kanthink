@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { ArrowUpRight, Check, ChevronLeft, ExternalLink, Loader2, MoreHorizontal, RefreshCw, Rocket, SquareKanban, History } from 'lucide-react';
+import { ArrowUpRight, Check, ChevronLeft, ExternalLink, Loader2, MoreHorizontal, RefreshCw, Rocket, Settings2, SquareKanban, History, Trash2 } from 'lucide-react';
 import { useAppStorage } from '@/lib/playground/useAppStorage';
 import { ChangeAppPanel } from './ChangeAppPanel';
 
@@ -102,6 +102,23 @@ export function PreviewPlaygroundFrame({
 
   const back = () => window.parent.postMessage({ type: 'kanthink:close-app' }, window.location.origin);
 
+  // Deleting asks twice in place (the row turns red and says so), never through a
+  // browser dialog. Gone, it leaves: back to the host, or to the card it hung off.
+  const [del, setDel] = useState<'idle' | 'confirm' | 'busy' | 'error'>('idle');
+  const remove = async () => {
+    if (!appId) return;
+    if (del !== 'confirm') { setDel('confirm'); return; }
+    setDel('busy');
+    try {
+      const res = await fetch(`/api/playground/apps/${appId}`, { method: 'DELETE' });
+      if (!res.ok) throw new Error();
+      if (host) window.parent.postMessage({ type: 'kanthink:close-app', deleted: appId }, window.location.origin);
+      else window.location.href = cardHref ? cardHref.replace(/\?.*$/, '') : '/';
+    } catch {
+      setDel('error');
+    }
+  };
+
   return (
     <div className="fixed inset-0 flex flex-col bg-white dark:bg-neutral-950">
       <div className="flex h-11 flex-shrink-0 items-center gap-1 border-b border-neutral-200 bg-white px-1.5 dark:border-neutral-800 dark:bg-neutral-950">
@@ -126,7 +143,7 @@ export function PreviewPlaygroundFrame({
 
         {editable && <ChangeAppPanel appId={appId!} runtimeError={crash} startOpen={startEditing} />}
 
-        <MoreMenu status={status.text}>
+        <MoreMenu status={status.text} onClose={() => setDel((d) => (d === 'busy' ? d : 'idle'))}>
           {editable && !current && (
             <MenuRow
               icon={pub.state === 'busy' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Rocket className="h-4 w-4" />}
@@ -144,11 +161,27 @@ export function PreviewPlaygroundFrame({
           {versionLabel && appId && (
             <MenuRow icon={<History className="h-4 w-4" />} href={`/play/preview/${appId}`}>Back to the newest</MenuRow>
           )}
+          {cardHref && editable && (
+            <MenuRow icon={<Settings2 className="h-4 w-4" />} href={`${cardHref}&pane=settings`} top>App settings</MenuRow>
+          )}
           {cardHref && (
             <MenuRow icon={<SquareKanban className="h-4 w-4" />} href={cardHref} top>Open its card</MenuRow>
           )}
           {host && selfHref && (
             <MenuRow icon={<ArrowUpRight className="h-4 w-4" />} href={selfHref} newTab>Open in a new tab</MenuRow>
+          )}
+          {editable && (
+            <>
+              <div className="my-1 border-t border-neutral-100 dark:border-neutral-800" />
+              <MenuRow
+                icon={del === 'busy' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+                onClick={() => void remove()}
+                keepOpen={del !== 'confirm'}
+                tone={del === 'confirm' ? 'danger-strong' : 'danger'}
+              >
+                {del === 'confirm' ? 'Tap again to delete for good' : del === 'busy' ? 'Deleting…' : del === 'error' ? 'Couldn’t delete. Try again' : 'Delete app'}
+              </MenuRow>
+            </>
           )}
         </MoreMenu>
       </div>
@@ -166,8 +199,13 @@ export function PreviewPlaygroundFrame({
 }
 
 /** The ⋯ button and what's behind it. Closes on a pick, a tap away, or Escape. */
-function MoreMenu({ status, children }: { status: string; children: React.ReactNode }) {
-  const [open, setOpen] = useState(false);
+function MoreMenu({ status, children, onClose }: { status: string; children: React.ReactNode; onClose?: () => void }) {
+  const [open, setOpenRaw] = useState(false);
+  const setOpen = (next: boolean | ((o: boolean) => boolean)) => setOpenRaw((o) => {
+    const v = typeof next === 'function' ? next(o) : next;
+    if (!v) onClose?.();
+    return v;
+  });
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
@@ -211,12 +249,15 @@ function MenuRow({ icon, children, onClick, href, newTab, top, keepOpen, tone }:
   /** Leave any frame this page is shown in (a card is a whole page, not an app). */
   top?: boolean;
   keepOpen?: boolean;
-  tone?: 'accent';
+  tone?: 'accent' | 'danger' | 'danger-strong';
 }) {
-  const cls = `flex w-full items-center gap-2.5 px-3 py-2.5 text-left text-[14px] hover:bg-neutral-100 dark:hover:bg-neutral-800 ${
-    tone === 'accent' ? 'font-medium text-violet-700 dark:text-violet-300' : 'text-neutral-800 dark:text-neutral-100'
+  const cls = `flex w-full items-center gap-2.5 px-3 py-2.5 text-left text-[14px] ${
+    tone === 'accent' ? 'font-medium text-violet-700 hover:bg-neutral-100 dark:text-violet-300 dark:hover:bg-neutral-800'
+      : tone === 'danger' ? 'text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-500/10'
+      : tone === 'danger-strong' ? 'bg-red-600 font-semibold text-white hover:bg-red-500'
+      : 'text-neutral-800 hover:bg-neutral-100 dark:text-neutral-100 dark:hover:bg-neutral-800'
   }`;
-  const iconEl = <span className={tone === 'accent' ? '' : 'text-neutral-400'}>{icon}</span>;
+  const iconEl = <span className={tone === 'accent' || tone?.startsWith('danger') ? '' : 'text-neutral-400'}>{icon}</span>;
   if (href) {
     return (
       <a role="menuitem" href={href} target={newTab ? '_blank' : top ? '_top' : undefined} rel={newTab ? 'noreferrer' : undefined} className={cls}>

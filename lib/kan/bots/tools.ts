@@ -292,7 +292,14 @@ export function botTools(opts: { isAdmin: boolean; isStudio: boolean; canHandOff
   // Written for chat, where these wait for the owner's word. A bot already has it.
   const ownWord = (d: string) => d.replace(/\s*Only when[^.]*\./g, '')
   const studio = opts.isStudio ? studioTools().map((t) => ({ ...t, description: ownWord(t.description), area: 'money' as BotArea })) : []
-  const handOff = opts.canHandOff ? [{ ...claudeCodeTool, description: ownWord(claudeCodeTool.description), area: 'build' as BotArea }] : []
+  // A bot hands over building only. On its own it used to send "smoke-test X before
+  // release" QA jobs, which waited on the owner's map as Claude Code bubbles nobody
+  // had asked for. Checking an app is the owner's call, not a job to queue.
+  const handOff = opts.canHandOff ? [{
+    ...claudeCodeTool,
+    description: `${ownWord(claudeCodeTool.description)} Only for building something new that the playground can't. Never hand over testing, QA, smoke tests, checks, reviews or verification of an app that already exists: report what you'd check in your summary instead.`,
+    area: 'build' as BotArea,
+  }] : []
   const propose = proposeBuildTool(opts.providers ?? ['google', 'openai'])
   return [...board, propose, makeEpisodeTool(), ...peopleTools, ...moneyTools, ...studio, ...handOff, ...selfTools]
 }

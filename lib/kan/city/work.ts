@@ -94,8 +94,10 @@ export async function claudeJobs(ownerId: string, presence: ClaudePresence | nul
     const working = hasTag(c.tags, 'Processing')
     const asking = hasTag(c.tags, 'question')
     const kan = fromKan.ids.has(c.id) || fromKan.titles.has(c.title.trim().toLowerCase())
-    // Old backlog stays off the map unless Claude Code has it in hand.
-    if (!done && !working && !asking && !kan && now - +(c.createdAt ?? 0) > FRESH_MS) continue
+    // A card still waiting shows only when you asked Kan for it: backlog, and work a
+    // bot queued on its own, wait in Work without a bubble on the map. Once Claude
+    // Code has it in hand, needs you, or is done, it shows whoever started it.
+    if (!done && !working && !asking && (!kan || now - +(c.createdAt ?? 0) > FRESH_MS)) continue
     const msgs = (c.messages ?? []) as { content?: string }[]
     // The first message is the brief; anything after it is Claude Code reporting back.
     const note = msgs.length > 1 ? msgs[msgs.length - 1] : null

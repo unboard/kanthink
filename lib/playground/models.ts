@@ -111,9 +111,9 @@ export const PLAYGROUND_MODELS: PlaygroundModel[] = [
 
   // === OpenAI ==========================================================
   {
-    id: 'gpt-6.2-astra',
+    id: 'gpt-6.3-astra',
     provider: 'openai',
-    label: 'GPT-6.2 Astra',
+    label: 'GPT-6.3 Astra',
     blurb: 'OpenAI’s most capable, and priced like it.',
     pricing: { input: 8, output: 40 },
     thinkingBudget: 0,
@@ -203,7 +203,8 @@ export const LEGACY_MODEL_IDS: Record<string, string> = {
   'gemini-2.5-flash': 'gemini-3.8-flash',
   'gemini-2.5-flash-lite': 'gemini-3.1-flash-lite',
   'gemini-2.0-flash': 'gemini-3.8-flash',
-  'gpt-6-astra': 'gpt-6.2-astra',
+  'gpt-6.2-astra': 'gpt-6.3-astra',
+  'gpt-6-astra': 'gpt-6.3-astra',
   'gpt-6-sol': 'gpt-6.2-sol',
   'gpt-6.1-sol': 'gpt-6.2-sol',
   'gpt-5.6-sol': 'gpt-6.2-sol',

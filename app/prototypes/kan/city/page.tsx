@@ -188,14 +188,6 @@ export default function CityPage() {
   const [near, setNear] = useState<Near | null>(null);
   /** An app opened full screen, right in the city. */
   const [viewing, setViewing] = useState<{ title: string; href: string; id?: string } | null>(null);
-  // A full-screen draft carries its own bar, with the way back on it: it says so from inside.
-  useEffect(() => {
-    const onMessage = (e: MessageEvent) => {
-      if (e.origin === window.location.origin && (e.data as { type?: string } | null)?.type === 'kanthink:close-app') setViewing(null);
-    };
-    window.addEventListener('message', onMessage);
-    return () => window.removeEventListener('message', onMessage);
-  }, []);
   /** A plot you're moving: the next lot you tap is where it goes. */
   const [moving, setMoving] = useState<string | null>(null);
   /** An app playing in the drawer, with the city still beside it. */
@@ -275,6 +267,18 @@ export default function CityPage() {
     if (refreshSoon.current) clearTimeout(refreshSoon.current);
     refreshSoon.current = setTimeout(() => { void load(); void loadApprovals(); }, 600);
   }, [load, loadApprovals]);
+  // A draft carries its own bar, with the way back (and Delete) on it: it says so from inside.
+  useEffect(() => {
+    const onMessage = (e: MessageEvent) => {
+      if (e.origin !== window.location.origin) return;
+      const d = e.data as { type?: string; deleted?: string } | null;
+      if (d?.type !== 'kanthink:close-app') return;
+      setViewing(null);
+      if (d.deleted) { setPlaying(null); setPlayHref(null); setPick(null); reloadSoon(); }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [reloadSoon]);
 
   // A lot tapped while moving a plot.
   const onCellRef = useRef<(c: { cx: number; cz: number }) => void>(() => {});

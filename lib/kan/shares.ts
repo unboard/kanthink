@@ -38,6 +38,8 @@ export interface SharePrefs {
   effort?: 'quick' | 'solid' | 'max'
   /** For make / recreate: send a brief to say yes to before building. */
   briefFirst?: boolean
+  /** For make / recreate: build with this model instead of the effort's pick, when a key can run it. */
+  modelId?: string
   /** Email Kan's take as well as saying it in the thread. */
   emailThoughts?: boolean
   /** For brain / understand: make an explainer app to learn it with. */
@@ -52,7 +54,7 @@ const EFFORT_MODELS: Record<NonNullable<SharePrefs['effort']>, string[]> = {
   quick: ['gemini-3.8-flash', 'gpt-6.1-terra', 'claude-sonnet-5'],
   solid: ['gemini-3.1-pro-preview', 'gpt-6.2-sol', 'claude-sonnet-5'],
   // "All out" is them asking for the expensive models, so it gets the best of each.
-  max: ['claude-opus-5-5', 'gemini-4-neon', 'gpt-6.2-astra'],
+  max: ['claude-opus-5-5', 'gemini-4-neon', 'gpt-6.3-astra'],
 }
 const EFFORT_LABEL = { quick: 'a quick build', solid: 'a solid build', max: 'an all-out build' }
 
@@ -63,6 +65,7 @@ const SCHEMA = {
     move: { type: 'string', enum: [...MOVES] },
     title: { type: 'string', description: 'For make: the name of their version, 1–4 words. For handoff: the task, as a short card title.' },
     brief: { type: 'string', description: 'For handoff: a brief Claude Code can start from without asking: what they asked for in their words, what the source is and what in it matters (with its links), what done looks like, and how it fits what Kanthink already has. For make: the build brief. What their own version does, the core interaction that made the original interesting, and what to leave out. Concrete, 4–10 sentences. It must run in one browser page with no accounts; where the original uses AI, the app uses window.kanthinkAI (text, vision, image generation).' },
+    look: { type: 'string', description: 'For make: how the original looks, as precisely as the sources let you tell: the layout of its main screen, its colors (hex when the page states them), its type, density, corners, icons and any signature visual detail. 3–6 sentences. Empty for other moves.' },
     say: { type: 'string', description: 'What Kan says in its thread, markdown, first person, no greeting. For make: 30–90 words on what you are making and why it is the interesting part. For tell: the idea worth taking from it (to remember: 40–110 words), or a clear explanation (to understand: 120–260 words, building from what they likely know, with one concrete example). For episode: one line. For handoff: 30–80 words saying what you understood they want and that you have handed it to Claude Code.' },
     explainer: { type: 'string', description: 'A build brief for an interactive single-screen explainer that teaches this topic: what it shows step by step, what the person can poke at, and one check-yourself question. Empty unless the topic is something to learn.' },
     suggestions: {
@@ -76,7 +79,7 @@ const SCHEMA = {
       },
     },
   },
-  required: ['what', 'move', 'title', 'brief', 'say', 'explainer', 'suggestions'],
+  required: ['what', 'move', 'title', 'brief', 'look', 'say', 'explainer', 'suggestions'],
   additionalProperties: false,
 }
 
@@ -171,9 +174,10 @@ const plain = (md: string) => md.replace(/\*\*(.+?)\*\*/g, '$1').replace(/_(.+?)
 type Keys = Awaited<ReturnType<typeof import('@/lib/ai/keys').resolveProviderKeys>>['keys']
 
 /** The build model for an effort level, among the ones these keys can call. */
-async function modelFor(effort: NonNullable<SharePrefs['effort']>, keys: Keys) {
+async function modelFor(effort: NonNullable<SharePrefs['effort']>, keys: Keys, chosen?: string) {
   const { PLAYGROUND_MODELS } = await import('@/lib/playground/models')
-  for (const id of EFFORT_MODELS[effort]) {
+  // The model they picked on the share sheet, when their keys can run it; else the effort's pick.
+  for (const id of [...(chosen ? [chosen] : []), ...EFFORT_MODELS[effort]]) {
     const m = PLAYGROUND_MODELS.find((x) => x.id === id) // ids here are current ones
     if (m && keys[m.provider as keyof Keys]) return m.id
   }
@@ -181,14 +185,14 @@ async function modelFor(effort: NonNullable<SharePrefs['effort']>, keys: Keys) {
 }
 
 /** Build an app on a card and say so in the thread, with the link when it lands. */
-async function buildOnCard(ownerId: string, cardId: string, title: string, prompt: string, modelId: string, refs: string[]) {
+async function buildOnCard(ownerId: string, cardId: string, title: string, prompt: string, modelId: string, refs: string[], lookFrom?: 'recreate' | 'make') {
   const [{ createPlaygroundAppRecord }, { generatePlaygroundApp }, { kanSays }, { appLink }] = await Promise.all([
     import('@/lib/playground/appRecord'), import('@/lib/playground/generateApp'), import('@/lib/kan/thread/store'), import('@/lib/kan/bots/approvals'),
   ])
   // Always a new app: an explainer next to a remake is a second app on the card, not a rebuild.
   const app = await createPlaygroundAppRecord({ cardId, userId: ownerId, title: title.slice(0, 60) })
   if (!app) return null
-  await generatePlaygroundApp({ appId: app.id, prompt, modelId, notifyWhenDone: false, from: 'Kan' }, { user: { id: ownerId } }, { skipPreflight: true })
+  await generatePlaygroundApp({ appId: app.id, prompt, modelId, notifyWhenDone: false, from: 'Kan', lookFrom }, { user: { id: ownerId } }, { skipPreflight: true })
   const built = await db.query.playgroundApps.findFirst({ where: eq(playgroundApps.id, app.id), columns: { id: true, code: true, shareToken: true, isPublic: true, title: true } })
   if (!built?.code) {
     await kanSays(ownerId, 'reach', `The build of **${title}** didn't come out. Say "try again" and I will.`, { refs })
@@ -244,7 +248,7 @@ export async function actOnShare(ownerId: string, cardId: string, prefs: SharePr
       schema: SCHEMA, schemaName: 'share_move', maxOutputTokens: 4000, signal: AbortSignal.timeout(120_000),
     })
     if (!r.text) return { move: null, why: 'no answer' }
-    const out = JSON.parse(r.text) as { what: string; move: Move; title: string; brief: string; say: string; explainer: string; suggestions: { label: string; prompt: string }[] }
+    const out = JSON.parse(r.text) as { what: string; move: Move; title: string; brief: string; look?: string; say: string; explainer: string; suggestions: { label: string; prompt: string }[] }
     // What they said wins over what Kan would have picked.
     if (prefs.intent === 'make' || prefs.intent === 'recreate') { if (out.move !== 'handoff') out.move = 'make' }
     else if (prefs.intent === 'brain' || prefs.intent === 'understand') out.move = 'tell'
@@ -302,15 +306,17 @@ export async function actOnShare(ownerId: string, cardId: string, prefs: SharePr
       if (col) await db.update(cards).set({ channelId: target, columnId: col, position: 0, updatedAt: new Date() }).where(eq(cards.id, card.id))
     }
     const effort = prefs.effort ?? 'solid'
-    const modelId = await modelFor(effort, keys)
+    const modelId = await modelFor(effort, keys, prefs.modelId)
     if (!modelId) {
       await kanSays(ownerId, 'reach', `${out.say}\n\n(I couldn't build it: none of your keys can run ${EFFORT_LABEL[effort]}.)`, { refs })
       return { move: 'make', why: 'no model' }
     }
     const verb = prefs.intent === 'recreate' ? 'Recreating' : 'Making your own version'
     if (sources.length) await addNote(card.id, `**What the source actually is** (read for the build)\n\n${sources.map((x) => `${x.url}\n\n${x.text.slice(0, 5000)}`).join('\n\n---\n\n')}`)
-    await addNote(card.id, `**${verb}: ${out.title}**\n\n${out.brief}`)
-    const buildPrompt = `${prefs.intent === 'recreate' ? 'Recreate what they shared as faithfully as one page allows.' : 'Build their own working version of what they shared.'}\n\n${out.brief}`
+    const look = out.look?.trim() ? `\n\n**How the original looks:** ${out.look.trim()}` : ''
+    await addNote(card.id, `**${verb}: ${out.title}**\n\n${out.brief}${look}`)
+    const lookFrom = prefs.intent === 'recreate' ? 'recreate' as const : 'make' as const
+    const buildPrompt = `${lookFrom === 'recreate' ? 'Recreate what they shared as faithfully as one page allows, in how it looks as well as how it works.' : 'Build their own working version of what they shared, in the visual language of the original.'}\n\n${out.brief}${look}`
 
     if (prefs.briefFirst) {
       const { estimateBuildCost } = await import('@/lib/playground/estimate')
@@ -328,7 +334,7 @@ export async function actOnShare(ownerId: string, cardId: string, prefs: SharePr
     }
 
     await kanSays(ownerId, 'reach', `${out.say}\n\n_${verb === 'Recreating' ? 'Recreating it' : 'Building it'} now (${EFFORT_LABEL[effort]}). I'll put it right here when it's ready._`, { refs })
-    await buildOnCard(ownerId, card.id, out.title, buildPrompt, modelId, refs)
+    await buildOnCard(ownerId, card.id, out.title, buildPrompt, modelId, refs, lookFrom)
     return { move: 'make' }
   } catch (err) {
     console.error('[kan] share', err)

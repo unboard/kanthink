@@ -120,20 +120,20 @@ describe('channel bots', () => {
 
   it('estimates a build within reach of what real builds cost, and bounds the worst case', () => {
     // Real: an Astra first build cost $0.78; a Gemini 3.1 Pro first build about $0.06 of code plus thinking.
-    const astra = estimateBuildCost({ modelId: 'gpt-6.2-astra', briefChars: 2_000 })
+    const astra = estimateBuildCost({ modelId: 'gpt-6.3-astra', briefChars: 2_000 })
     expect(astra.likelyUsd).toBeGreaterThan(0.5)
     expect(astra.likelyUsd).toBeLessThan(1.1)
     const gemini = estimateBuildCost({ modelId: 'gemini-3.1-pro-preview', briefChars: 2_000 })
     expect(gemini.likelyUsd).toBeLessThan(0.2)
     // A rebuild can make three calls, so its ceiling is well above a first build's.
-    const rebuild = estimateBuildCost({ modelId: 'gpt-6.2-astra', briefChars: 2_000, existingCodeChars: 35_000 })
+    const rebuild = estimateBuildCost({ modelId: 'gpt-6.3-astra', briefChars: 2_000, existingCodeChars: 35_000 })
     expect(rebuild.maxUsd).toBeGreaterThan(astra.maxUsd * 2)
     for (const e of [astra, gemini, rebuild]) expect(e.maxUsd).toBeGreaterThanOrEqual(e.likelyUsd)
   })
 
   it('lists only models the account holds a key for', () => {
     expect(buildModelMenu(['google']).every((m) => m.id.startsWith('gemini'))).toBe(true)
-    expect(buildModelMenu(['google', 'openai']).map((m) => m.id)).toContain('gpt-6.2-astra')
+    expect(buildModelMenu(['google', 'openai']).map((m) => m.id)).toContain('gpt-6.3-astra')
     expect(buildModelMenu(['google', 'openai']).some((m) => m.id.startsWith('claude'))).toBe(false)
   })
 })
