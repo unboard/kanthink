@@ -302,3 +302,90 @@ export const DEFAULT_LOOK = 'utility'
 export const paletteById = (id?: string | null) => PALETTES.find((p) => p.id === id)
 export const fontsById = (id?: string | null) => FONT_PAIRINGS.find((f) => f.id === id)
 export const lookById = (id?: string | null) => LOOKS.find((l) => l.id === id)
+
+/**
+ * Faces the builder may art-direct with, on the first build.
+ *
+ * Far wider than the pairings above, because those pairings are the reason every app
+ * came out in one of four fonts. Every face here, at exactly these weights, has been
+ * checked against Google Fonts: one bad family or weight fails the whole stylesheet
+ * request, so a face only joins this list once it's been checked. `text` faces read
+ * well at body size; the rest are for headings and display numbers only.
+ */
+export type Face = FontFace & { mood: string; text: boolean }
+
+const face = (family: string, weights: number[], fallback: FontFace['fallback'], mood: string, text = true): Face =>
+  ({ family, weights, fallback, mood, text })
+
+export const FACES: Face[] = [
+  // Serifs
+  face('Fraunces', [400, 600, 800], 'serif', 'warm, soft, old-style with wonk'),
+  face('Playfair Display', [400, 700, 900], 'serif', 'high-contrast editorial, fashion, menus', false),
+  face('DM Serif Display', [400], 'serif', 'bold editorial headline', false),
+  face('Instrument Serif', [400], 'serif', 'elegant, condensed, quiet luxury', false),
+  face('Bodoni Moda', [400, 600, 800], 'serif', 'couture, boutique, sharp contrast', false),
+  face('Newsreader', [400, 600, 700], 'serif', 'newspaper, long reading'),
+  face('EB Garamond', [400, 500, 600], 'serif', 'classical, bookish, dignified'),
+  face('Cormorant Garamond', [400, 500, 700], 'serif', 'refined, delicate, weddings', false),
+  face('Libre Caslon Text', [400, 700], 'serif', 'traditional print, recipes, letters'),
+  face('Young Serif', [400], 'serif', 'chunky, friendly vintage', false),
+  face('Literata', [400, 600, 700], 'serif', 'calm book text'),
+  face('Roboto Slab', [400, 600, 800], 'serif', 'sturdy slab, workshop, signage'),
+  face('Zilla Slab', [400, 600, 700], 'serif', 'quirky slab, notebooks'),
+  face('Alfa Slab One', [400], 'serif', 'loud poster slab, western, sports', false),
+  // Grotesks and geometric sans
+  face('Space Grotesk', [400, 500, 700], 'sans-serif', 'technical with attitude'),
+  face('Syne', [400, 600, 800], 'sans-serif', 'art-school, gallery, experimental', false),
+  face('Unbounded', [400, 600, 800], 'sans-serif', 'wide, futuristic, loud', false),
+  face('Archivo Black', [400], 'sans-serif', 'heavy grotesk headline', false),
+  face('Archivo', [400, 500, 700], 'sans-serif', 'workhorse grotesk'),
+  face('Bricolage Grotesque', [400, 600, 800], 'sans-serif', 'characterful, indie, zine'),
+  face('Schibsted Grotesk', [400, 600, 800], 'sans-serif', 'confident news grotesk'),
+  face('Familjen Grotesk', [400, 600, 700], 'sans-serif', 'friendly Scandinavian grotesk'),
+  face('Instrument Sans', [400, 500, 700], 'sans-serif', 'crisp, modern product'),
+  face('Inter Tight', [400, 600, 800], 'sans-serif', 'tight, dense, data-heavy'),
+  face('Sora', [400, 600, 800], 'sans-serif', 'clean geometric, fintech'),
+  face('Outfit', [400, 600, 800], 'sans-serif', 'round geometric, upbeat'),
+  face('Manrope', [400, 600, 800], 'sans-serif', 'open, local business'),
+  face('DM Sans', [400, 500, 700], 'sans-serif', 'neutral geometric'),
+  face('Figtree', [400, 600, 800], 'sans-serif', 'plain and modern'),
+  face('Public Sans', [400, 600, 700], 'sans-serif', 'civic, forms'),
+  face('IBM Plex Sans', [400, 500, 700], 'sans-serif', 'exact, businesslike, numbers'),
+  face('Work Sans', [400, 600, 800], 'sans-serif', 'sturdy, slightly retro'),
+  face('Jost', [400, 500, 700], 'sans-serif', 'Futura-like, Bauhaus'),
+  face('Mulish', [400, 600, 800], 'sans-serif', 'soft minimal'),
+  face('Source Sans 3', [400, 600, 700], 'sans-serif', 'readable everyday'),
+  // Condensed and display
+  face('Big Shoulders Display', [500, 700, 900], 'sans-serif', 'tall industrial, stadium, transit', false),
+  face('Oswald', [400, 500, 700], 'sans-serif', 'condensed, sports, signage', false),
+  face('Bebas Neue', [400], 'sans-serif', 'all-caps poster, scoreboards', false),
+  face('Anton', [400], 'sans-serif', 'heavy condensed impact', false),
+  face('Barlow Condensed', [400, 600, 800], 'sans-serif', 'compact labels, dashboards'),
+  face('Chakra Petch', [400, 600, 700], 'sans-serif', 'squared, sci-fi, game UI'),
+  face('Orbitron', [500, 700, 900], 'sans-serif', 'space, retro-future', false),
+  face('Press Start 2P', [400], 'monospace', '8-bit pixel, use small', false),
+  face('Silkscreen', [400, 700], 'sans-serif', 'pixel, tiny screens', false),
+  face('VT323', [400], 'monospace', 'terminal, CRT', false),
+  // Rounded, friendly, kids
+  face('Nunito', [400, 700, 900], 'sans-serif', 'rounded, approachable'),
+  face('Baloo 2', [400, 600, 800], 'sans-serif', 'bubbly, playful, kids'),
+  face('Fredoka', [400, 500, 700], 'sans-serif', 'round, toy-like, kids'),
+  face('Quicksand', [400, 600, 700], 'sans-serif', 'light rounded, gentle'),
+  face('Lexend', [400, 600, 800], 'sans-serif', 'easy reading, early readers'),
+  face('Atkinson Hyperlegible', [400, 700], 'sans-serif', 'maximum legibility, low vision'),
+  face('Rubik', [400, 600, 800], 'sans-serif', 'soft corners, casual'),
+  face('Lilita One', [400], 'sans-serif', 'chunky cartoon headline', false),
+  face('Chewy', [400], 'sans-serif', 'goofy, candy, cartoons', false),
+  face('Luckiest Guy', [400], 'sans-serif', 'comic book, arcade', false),
+  // Hand
+  face('Caveat', [400, 600, 700], 'sans-serif', 'quick handwriting, notes', false),
+  face('Patrick Hand', [400], 'sans-serif', 'neat handwriting, classroom'),
+  face('Kalam', [400, 700], 'sans-serif', 'marker, sketchy'),
+  // Mono
+  face('JetBrains Mono', [400, 600, 800], 'monospace', 'code, developer tools'),
+  face('IBM Plex Mono', [400, 500, 700], 'monospace', 'typewriter-precise, receipts'),
+  face('Space Mono', [400, 700], 'monospace', 'retro-technical'),
+  face('DM Mono', [400, 500], 'monospace', 'quiet mono'),
+]
+
+export const faceByFamily = (family?: string | null) => FACES.find((f) => f.family === family)

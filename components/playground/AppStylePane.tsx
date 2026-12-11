@@ -17,6 +17,7 @@ import {
 import {
   brandPalette,
   catalogueFontsHref,
+  googleFontsHref,
   fontCss,
   resolveStyle,
   styleForLook,
@@ -47,7 +48,7 @@ const PASSES: Array<{ pass: StylePass; label: string; hint: string }> = [
   { pass: 'polish', label: 'Polish', hint: 'Spacing, type scale, states and focus, tidied the way a designer would before launch.' },
   { pass: 'bolder', label: 'Bolder', hint: 'Bigger type contrast and more confident color. No gradients or glows.' },
   { pass: 'quieter', label: 'Quieter', hint: 'Less color and decoration, more space.' },
-  { pass: 'restyle', label: 'Restyle', hint: 'Rebuild the whole look on this style: tokens, fonts and kit components. Behavior stays the same.' },
+  { pass: 'restyle', label: 'Restyle', hint: 'Rebuild the whole look on this style: its colors, fonts and direction. Behavior stays the same.' },
 ];
 
 export function AppStylePane({
@@ -84,6 +85,16 @@ export function AppStylePane({
     document.head.appendChild(link);
   }, []);
 
+  // Faces Kan chose for this app aren't in the catalog's stylesheet.
+  const customFontsHref = resolved && style?.faces ? googleFontsHref(resolved.fonts) : null;
+  useEffect(() => {
+    if (!customFontsHref || document.querySelector(`link[href="${CSS.escape(customFontsHref)}"]`)) return;
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = customFontsHref;
+    document.head.appendChild(link);
+  }, [customFontsHref]);
+
   const set = (patch: Partial<AppStyle>) => {
     onChange({ ...(style ?? styleForLook(LOOKS[0].id, 'owner')), ...patch, chosenBy: 'owner', why: null });
   };
@@ -118,7 +129,7 @@ export function AppStylePane({
         {resolved && (
           <p className="mt-2 text-xs text-neutral-500 dark:text-neutral-400">
             {style?.chosenBy === 'kan' && style.why ? (
-              <><span className="font-medium text-neutral-700 dark:text-neutral-200">Kan picked {resolved.look.name}.</span> {style.why}</>
+              <><span className="font-medium text-neutral-700 dark:text-neutral-200">{style.art ? 'Kan designed this look.' : `Kan picked ${resolved.look.name}.`}</span> {style.why}</>
             ) : (
               <><span className="font-medium text-neutral-700 dark:text-neutral-200">{resolved.look.name}</span> · {resolved.palette.name} · {resolved.fonts.name}</>
             )}
@@ -199,12 +210,22 @@ export function AppStylePane({
 
             <Section title="Type">
               <div className="space-y-1">
+                {style.faces && resolved && (
+                  <div aria-current className="flex w-full items-center gap-3 rounded-lg bg-violet-500/10 px-3 py-2">
+                    <span className="w-10 flex-shrink-0 text-xl leading-none text-neutral-900 dark:text-white" style={{ fontFamily: fontCss(resolved.fonts.heading) }}>Aa</span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-sm text-neutral-900 dark:text-white" style={{ fontFamily: fontCss(resolved.fonts.heading) }}>{resolved.fonts.name}</span>
+                      <span className="block truncate text-xs text-neutral-500" style={{ fontFamily: fontCss(resolved.fonts.body) }}>Chosen for this app.</span>
+                    </span>
+                    <Check className="h-3.5 w-3.5 flex-shrink-0 text-violet-500" />
+                  </div>
+                )}
                 {FONT_PAIRINGS.map((f) => {
-                  const on = style.fonts === f.id;
+                  const on = !style.faces && style.fonts === f.id;
                   return (
                     <button
                       key={f.id}
-                      onClick={() => set({ fonts: f.id })}
+                      onClick={() => set({ fonts: f.id, faces: null })}
                       aria-pressed={on}
                       className={`flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left transition-colors ${on ? 'bg-violet-500/10' : 'hover:bg-neutral-100 dark:hover:bg-neutral-800/60'}`}
                     >

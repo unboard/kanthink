@@ -1,11 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import * as React from 'react'
 import { renderToString } from 'react-dom/server'
-import { FONT_PAIRINGS, LOOKS, PALETTES, fontsById, paletteById, type PaletteColors } from '@/lib/playground/style/catalog'
+import { FACES, FONT_PAIRINGS, LOOKS, PALETTES, fontsById, paletteById, type PaletteColors } from '@/lib/playground/style/catalog'
 import { contrast, dominantColors, hexToOklch, oklchToHex } from '@/lib/playground/style/color'
 import {
+  ART_SCHEMA,
+  artDirectionPrompt,
   brandPalette,
   googleFontsHref,
+  styleFromArt,
+  takenLook,
   normalizeStyle,
   resolveStyle,
   styleCss,
@@ -314,5 +318,85 @@ describe('the page around a published app', async () => {
     const t = hostTheme(null)
     expect(t.mode).toBe('light')
     expect(t.vars['--kp-bg']).toBe('255 255 255')
+  })
+})
+
+describe('art direction: a first build designs its own look', () => {
+  const art = {
+    direction: 'A chalkboard in a sunny classroom: chunky rounded type, big tap targets, springy feedback.',
+    why: 'Chalkboard green and sunny yellow suit a times-tables game for kids.',
+    look: 'schoolyard',
+    background: '#1F3B2D',
+    primary: '#F5C518',
+    highlight: '#FF7A59',
+    heading: 'Baloo 2',
+    body: 'Nunito',
+    radius: 'xl',
+    density: 'airy',
+  }
+
+  it('turns the art into a stored style that survives normalizing', () => {
+    const style = styleFromArt(art)!
+    expect(style.faces).toEqual({ heading: 'Baloo 2', body: 'Nunito' })
+    expect(style.art).toContain('chalkboard')
+    expect(style.palette).toBe('brand')
+    expect(style.brand?.surface).toBe('#1F3B2D')
+    expect(normalizeStyle(style)).toEqual(style)
+    const resolved = resolveStyle(style)
+    expect(resolved.palette.mode).toBe('dark')
+    expect(resolved.fonts.heading.family).toBe('Baloo 2')
+    expect(googleFontsHref(resolved.fonts)).toContain('family=Baloo+2')
+    expect(stylePrompt(resolved)).toContain('Art direction (set for this app')
+  })
+
+  it('stores colors in canonical #RRGGBB form even when the model drops the #', () => {
+    const style = styleFromArt({ ...art, primary: 'f5c518', background: '1f3b2d' })!
+    expect(style.brand).toMatchObject({ primary: '#F5C518', surface: '#1F3B2D' })
+  })
+
+  it('drops faces that are not on the list, and art without colors', () => {
+    expect(styleFromArt({ ...art, heading: 'Comic Sans MS' })!.faces).toBeNull()
+    expect(styleFromArt({ ...art, primary: 'blue' })).toBeNull()
+    expect(styleFromArt(null)).toBeNull()
+  })
+
+  it('keeps text readable on any page color the builder picks', () => {
+    const surfaces = ['#FFF4C2', '#F5C518', '#FF5D8F', '#1F3B2D', '#0B1026', '#808080', '#E8DCC4', '#2E86AB', '#FFFFFF', '#000000']
+    for (const surface of surfaces) {
+      const { colors } = brandPalette('#E4572E', '#17BEBB', 'light', surface)
+      expect(contrast(colors.foreground, colors.background), `${surface} foreground`).toBeGreaterThanOrEqual(7)
+      for (const [pair, ratio] of Object.entries(readable(colors))) {
+        expect(ratio, `${surface}: ${pair}`).toBeGreaterThanOrEqual(4.5)
+      }
+      expect(contrast(colors.mutedForeground, colors.muted), `${surface} muted text on muted`).toBeGreaterThanOrEqual(4.5)
+    }
+  })
+
+  it('offers only text faces for body copy, and every face to headings', () => {
+    const props = ART_SCHEMA.properties as Record<string, { enum?: string[] }>
+    expect(props.heading.enum).toHaveLength(FACES.length)
+    expect(props.body.enum).not.toContain('Bebas Neue')
+    expect(new Set(FACES.map((f) => f.family)).size).toBe(FACES.length)
+  })
+
+  it('briefs the builder to design, not to fill in the house skeleton', () => {
+    const prompt = artDirectionPrompt()
+    expect(prompt).toContain('There is no house style')
+    expect(prompt).toContain('Bricolage Grotesque')
+    expect(prompt).toContain('bg-primary text-primary-foreground')
+    expect(prompt).toContain('NOT a layout system')
+  })
+})
+
+describe('art direction: steering away from looks already taken', () => {
+  it('describes a taken look briefly and lists it in the brief', () => {
+    const style = styleFromArt({ direction: 'A diner guest check. Fraunces and Plex Mono.', why: 'x', look: 'ledger', background: '#EFE9DC', primary: '#1F3A2E', highlight: '#C2411F', heading: 'Fraunces', body: 'IBM Plex Mono', radius: 'sm', density: 'compact' })
+    const taken = takenLook('Bill Splitter', style)!
+    expect(taken).toMatchObject({ title: 'Bill Splitter', idea: 'A diner guest check.', heading: 'Fraunces', body: 'IBM Plex Mono' })
+    const prompt = artDirectionPrompt(null, [taken])
+    expect(prompt).toContain("Don't repeat any of them")
+    expect(prompt).toContain('Bill Splitter: A diner guest check.')
+    expect(artDirectionPrompt()).not.toContain("Don't repeat")
+    expect(takenLook('Old', null)).toBeNull()
   })
 })

@@ -35,6 +35,20 @@ export const PRODUCT_UPDATE_KIND_LABELS: Record<ProductUpdateKind, string> = {
 
 export const PRODUCT_UPDATES: ProductUpdate[] = [
   {
+    id: 'apps-design-their-own-look',
+    date: '2026-12-11',
+    kind: 'capability',
+    title: 'New apps get a look of their own',
+    body: 'A new app’s first build now designs its own look: fonts, colors, layout and motion chosen for what it is, and steered away from your recent apps, so they stop all looking alike.',
+  },
+  {
+    id: 'app-edit-and-menu',
+    date: '2026-12-11',
+    kind: 'workflow',
+    title: 'Edit and ⋯ on every app',
+    body: 'An open app now has one bar: Edit opens the drawer where you say what to change (it was “Change this app”), and ⋯ holds Publish, Restart, the public link and its card.',
+  },
+  {
     id: 'print-canvas',
     date: '2026-12-08',
     kind: 'capability',

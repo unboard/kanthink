@@ -1,8 +1,9 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useRouter } from 'next/navigation';
-import { ArrowUp, Check, ChevronDown, ImagePlus, Loader2, Undo2, Wand2, Wrench, X } from 'lucide-react';
+import { ArrowUp, Check, ChevronDown, ImagePlus, Loader2, Pencil, Undo2, Wrench, X } from 'lucide-react';
 import { ChatMessage } from '@/components/board/ChatMessage';
 import { ModelPicker } from '@/components/playground/ModelPicker';
 import { DEFAULT_PLAYGROUND_MODEL_ID, getPlaygroundModel } from '@/lib/playground/models';
@@ -19,13 +20,14 @@ import type { CardMessage, PlaygroundApp } from '@/lib/types';
  * so you can see it working the problem out rather than a single "Updating…".
  * The model it builds with is one tap away at the top.
  */
-export function ChangeAppPanel({ appId, runtimeError }: {
+export function ChangeAppPanel({ appId, runtimeError, startOpen }: {
   appId: string;
   /** what the running app just crashed with, if it did: one tap sends it to be fixed */
   runtimeError?: { message: string; stack?: string } | null;
+  startOpen?: boolean;
 }) {
   const router = useRouter();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(Boolean(startOpen));
   const [app, setApp] = useState<PlaygroundApp | null>(null);
   const [text, setText] = useState('');
   const [images, setImages] = useState<{ id: string; preview: string; url?: string; error?: boolean }[]>([]);
@@ -38,6 +40,25 @@ export function ChangeAppPanel({ appId, runtimeError }: {
   const fileRef = useRef<HTMLInputElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const watching = useRef(false);
+  const [keyboard, setKeyboard] = useState(0);
+
+  // A phone keyboard covers the bottom of the screen without resizing it, so the
+  // drawer lifts by its height to keep the composer above it.
+  useEffect(() => {
+    const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+    if (!open || !vv) return;
+    const measure = () => {
+      const offset = window.innerHeight - vv.height - vv.offsetTop;
+      setKeyboard(offset > 50 ? offset : 0);
+    };
+    measure();
+    vv.addEventListener('resize', measure);
+    vv.addEventListener('scroll', measure);
+    return () => {
+      vv.removeEventListener('resize', measure);
+      vv.removeEventListener('scroll', measure);
+    };
+  }, [open]);
 
   // The model a change will use: the one chosen for this app, else the one that
   // built it last (the server keeps it there), else Auto for an app never built.
@@ -188,22 +209,25 @@ export function ChangeAppPanel({ appId, runtimeError }: {
         <button
           onClick={() => void submit(true)}
           title={runtimeError.message}
-          className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-red-600 text-white hover:bg-red-500 transition-colors"
+          className="flex h-8 flex-shrink-0 items-center gap-1.5 rounded-lg bg-red-600 px-2.5 text-[13px] font-semibold text-white hover:bg-red-500"
         >
-          <Wrench className="w-3.5 h-3.5" />
-          Fix the error
+          <Wrench className="h-4 w-4" />
+          Fix
         </button>
       )}
       <button
         onClick={() => setOpen((o) => !o)}
-        className="flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-violet-700 dark:text-violet-300 bg-violet-500/10 hover:bg-violet-500/20 transition-colors"
+        className="flex h-8 flex-shrink-0 items-center gap-1.5 rounded-lg bg-violet-600 px-3 text-[13px] font-semibold text-white hover:bg-violet-500"
       >
-        {working ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Wand2 className="w-3.5 h-3.5" />}
-        {working ? 'Updating…' : 'Change this app'}
+        {working ? <Loader2 className="h-4 w-4 animate-spin" /> : <Pencil className="h-4 w-4" />}
+        {working ? 'Editing…' : 'Edit'}
       </button>
 
-      {open && (
-        <div className="fixed inset-0 z-50 flex justify-end">
+      {/* Portaled to the body: the toolbar this button sits in has a backdrop blur,
+          which would make `fixed` resolve against the toolbar and squash the
+          drawer into it, over the running app. */}
+      {open && typeof document !== 'undefined' && createPortal(
+        <div className="fixed inset-x-0 top-0 z-[60] flex justify-end" style={{ bottom: keyboard }}>
           <button aria-label="Close" onClick={() => setOpen(false)} className="absolute inset-0 bg-black/25 backdrop-blur-[1px] cursor-default" />
           <aside
             className="relative flex h-full w-full max-w-[440px] flex-col border-l border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 shadow-2xl"
@@ -214,8 +238,8 @@ export function ChangeAppPanel({ appId, runtimeError }: {
             <header className="flex-shrink-0 border-b border-neutral-100 dark:border-neutral-800 px-4 pt-3 pb-2.5">
               <div className="flex items-center justify-between gap-2">
                 <div className="min-w-0">
-                  <div className="text-sm font-semibold text-neutral-900 dark:text-neutral-100">Change this app</div>
-                  <div className="truncate text-[11px] text-neutral-500 dark:text-neutral-400">Say what should be different. Kan changes it.</div>
+                  <div className="text-[15px] font-semibold text-neutral-900 dark:text-neutral-100">Edit this app</div>
+                  <div className="truncate text-[11px] text-neutral-500 dark:text-neutral-400">Say what should be different, and Kan changes it.</div>
                 </div>
                 <button onClick={() => setOpen(false)} aria-label="Close" className="rounded-lg p-1.5 text-neutral-400 hover:bg-neutral-100 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200">
                   <X className="h-4 w-4" />
@@ -311,7 +335,8 @@ export function ChangeAppPanel({ appId, runtimeError }: {
               <input ref={fileRef} type="file" accept="image/*" multiple hidden onChange={(e) => { attach(e.target.files); e.target.value = ''; }} />
             </div>
           </aside>
-        </div>
+        </div>,
+        document.body,
       )}
     </>
   );

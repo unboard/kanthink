@@ -39,7 +39,7 @@ export function passPrompt(pass: StylePass, code: string | null | undefined, loo
 
 ${VISUAL_ONLY}
 
-Rebuild the look on the STYLE SYSTEM: the color tokens instead of raw Tailwind colors, font-heading and font-sans, the radius scale, the density, and kit components in place of hand-rolled buttons, inputs, cards, tabs, dialogs and toasts. Follow the look's direction and the design quality rules. Replace the ESTABLISHED DESIGN DECISIONS about palette, fonts and corners with the new style.`
+Rebuild the look on the STYLE SYSTEM: the color tokens instead of raw Tailwind colors, font-heading and font-sans, the radius scale and the density. Follow the style's direction and the design quality rules, including its layout: if the app is the old stack of cards under a header, lay it out the way the direction calls for. Kit components are welcome for dialogs, sheets, toasts and fiddly inputs, styled to fit. Replace the ESTABLISHED DESIGN DECISIONS about palette, fonts and corners with the new style.`
     case 'polish':
       return `${PASS_LABEL.polish}.
 

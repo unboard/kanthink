@@ -41,6 +41,8 @@ export interface StructuredResponse {
    * input" explains nothing to someone whose app was simply too long.
    */
   truncated: boolean;
+  /** How the provider said the reply ended, for the logs when a reply is unusable. */
+  finishReason?: string;
   inputTokens: number;
   outputTokens: number;
 }
@@ -100,6 +102,7 @@ async function runGemini(request: StructuredRequest): Promise<StructuredResponse
     // Gemini counts thinking against maxOutputTokens, so a run that thinks too hard
     // returns truncated JSON with this reason.
     truncated: finishReason === 'MAX_TOKENS',
+    finishReason,
     inputTokens: usage?.promptTokenCount ?? 0,
     // Thinking is billed at the output rate but reported apart from the answer.
     outputTokens: (usage?.candidatesTokenCount ?? 0) + (usage?.thoughtsTokenCount ?? 0),

@@ -187,7 +187,15 @@ export default function CityPage() {
   const [mode, setMode] = useState<ViewMode>('map');
   const [near, setNear] = useState<Near | null>(null);
   /** An app opened full screen, right in the city. */
-  const [viewing, setViewing] = useState<{ title: string; href: string } | null>(null);
+  const [viewing, setViewing] = useState<{ title: string; href: string; id?: string } | null>(null);
+  // A full-screen draft carries its own bar, with the way back on it: it says so from inside.
+  useEffect(() => {
+    const onMessage = (e: MessageEvent) => {
+      if (e.origin === window.location.origin && (e.data as { type?: string } | null)?.type === 'kanthink:close-app') setViewing(null);
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, []);
   /** A plot you're moving: the next lot you tap is where it goes. */
   const [moving, setMoving] = useState<string | null>(null);
   /** An app playing in the drawer, with the city still beside it. */
@@ -635,7 +643,7 @@ export default function CityPage() {
   function openApp(a: OpenApp) {
     // In the drawer when the city knows the app (it’s in the Market); otherwise, or when asked, full screen.
     const known = data?.apps.some((x) => x.id === a.id);
-    if (a.full || !known) { setViewing({ title: a.title, href: a.href }); if (!known) reloadSoon(); return; }
+    if (a.full || !known) { setViewing({ title: a.title, href: a.href, id: a.id }); if (!known) reloadSoon(); return; }
     setPick({ kind: 'app', id: a.id });
     setPlaying(a.id);
     setPlayHref(a.href.includes('topic=') ? a.href : null);
@@ -1091,7 +1099,8 @@ export default function CityPage() {
             <AppPlayer
               app={playHref ? { ...playingApp, href: playHref } : playingApp}
               onBack={() => { setPlaying(null); setPlayHref(null); }}
-              onFull={() => { setViewing({ title: playingApp.title, href: playHref ?? playingApp.href }); setPlaying(null); setPlayHref(null); }}
+              onEdit={() => setPlayHref(`/play/preview/${playingApp.id}?edit=1`)}
+              onFull={() => { setViewing({ title: playingApp.title, href: playHref ?? playingApp.href, id: playingApp.id }); setPlaying(null); setPlayHref(null); }}
             />
           ) : selectedPlot ? (
             <PlotPanel
@@ -1133,7 +1142,7 @@ export default function CityPage() {
           ) : pick.kind === 'proposal' ? (
             <ProposalPanel data={data} name={pick.name} busy={busy} onBuild={(id, name) => { setPick(null); void buildOne(id, name); }} onAsk={ask} />
           ) : pick.kind === 'app' ? (
-            selectedApp ? <AppPanel app={selectedApp} channel={data.names[selectedApp.channelId] ?? ''} onOpen={() => setPlaying(selectedApp.id)} onFull={() => setViewing({ title: selectedApp.title, href: selectedApp.href })} onAsk={ask} /> : <p className="text-[13px] text-neutral-400">That app has moved on.</p>
+            selectedApp ? <AppPanel app={selectedApp} channel={data.names[selectedApp.channelId] ?? ''} onOpen={() => setPlaying(selectedApp.id)} onFull={() => setViewing({ title: selectedApp.title, href: selectedApp.href, id: selectedApp.id })} onEdit={() => setViewing({ title: selectedApp.title, href: `/play/preview/${selectedApp.id}?edit=1`, id: selectedApp.id })} onAsk={ask} /> : <p className="text-[13px] text-neutral-400">That app has moved on.</p>
           ) : pick.kind === 'arrivals' ? (
             <ArrivalsPanel data={data} running={data.townHall.passRunning} onSort={() => ask('Sort what came in since you last looked.')} />
           ) : (
@@ -1169,13 +1178,19 @@ export default function CityPage() {
       )}
 
       {viewing && (
-        <div className="fixed inset-0 z-50 flex flex-col bg-neutral-950">
-          <div className="flex flex-shrink-0 items-center gap-2 border-b border-white/10 px-3 py-2 pt-[max(8px,env(safe-area-inset-top))]">
-            <button onClick={() => setViewing(null)} className="flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[13px] text-neutral-300 hover:bg-white/10"><ChevronLeft className="h-4 w-4" /> Back to the Market</button>
-            <span className="min-w-0 flex-1 truncate text-center text-[14px] font-semibold">{viewing.title}</span>
-            <a href={viewing.href} target="_blank" rel="noreferrer" className="flex items-center gap-1 rounded-full px-2.5 py-1.5 text-[12px] text-neutral-500 hover:text-neutral-200">New tab <ArrowUpRight className="h-3.5 w-3.5" /></a>
-          </div>
-          <iframe src={viewing.href} title={viewing.title} className="min-h-0 flex-1 bg-white" allow="clipboard-write; microphone; camera" />
+        <div className="fixed inset-0 z-50 flex flex-col bg-neutral-950 pt-[env(safe-area-inset-top)]">
+          {/* A draft brings its own bar (back, Edit, ⋯), so it gets no second one here. */}
+          {!isDraft(viewing.href) && (
+            <div className="flex h-11 flex-shrink-0 items-center gap-1 border-b border-white/10 px-1.5">
+              <button onClick={() => setViewing(null)} aria-label="Back to the Market" className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-lg text-neutral-400 hover:bg-white/10 hover:text-white"><ChevronLeft className="h-5 w-5" /></button>
+              <span className="min-w-0 flex-1 truncate pl-1 text-[14px] font-semibold">{viewing.title}</span>
+              {viewing.id && (
+                <button onClick={() => setViewing({ ...viewing, href: `/play/preview/${viewing.id}?edit=1` })} className="flex h-8 flex-shrink-0 items-center gap-1.5 rounded-lg bg-violet-600 px-3 text-[13px] font-semibold text-white hover:bg-violet-500"><Pencil className="h-4 w-4" /> Edit</button>
+              )}
+              <a href={viewing.href} target="_blank" rel="noreferrer" aria-label="Open in a new tab" title="Open in a new tab" className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-lg text-neutral-400 hover:bg-white/10 hover:text-white"><ArrowUpRight className="h-4 w-4" /></a>
+            </div>
+          )}
+          <iframe src={isDraft(viewing.href) ? withParam(viewing.href, 'back') : viewing.href} title={viewing.title} className="min-h-0 flex-1 bg-white" allow="clipboard-write; microphone; camera" />
         </div>
       )}
 
@@ -2009,7 +2024,7 @@ function tierOf(app: CityData['apps'][number]) {
     : { label: 'Free', cls: 'bg-white/10 text-neutral-300', Icon: Sparkles };
 }
 
-function AppPanel({ app, channel, onOpen, onFull, onAsk }: { app: CityData['apps'][number]; channel: string; onOpen(): void; onFull(): void; onAsk(prompt: string, prefill?: boolean): void }) {
+function AppPanel({ app, channel, onOpen, onFull, onEdit, onAsk }: { app: CityData['apps'][number]; channel: string; onOpen(): void; onFull(): void; onEdit(): void; onAsk(prompt: string, prefill?: boolean): void }) {
   const tier = tierOf(app);
   return (
     <div>
@@ -2028,15 +2043,17 @@ function AppPanel({ app, channel, onOpen, onFull, onAsk }: { app: CityData['apps
         <Stat n={app.price ?? 'Free'} label="price" />
         <Stat n={app.people || app.views} label={app.people ? 'people' : 'views'} />
       </div>
-      <div className="mt-3 flex flex-wrap gap-2">
-        <button onClick={onOpen} className="flex items-center gap-1.5 rounded-full bg-violet-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-violet-500"><Play className="h-3.5 w-3.5" /> Play here</button>
-        <button onClick={onFull} className="flex items-center gap-1.5 rounded-full border border-white/15 px-3.5 py-1.5 text-xs text-neutral-200 hover:bg-white/5"><Maximize2 className="h-3.5 w-3.5" /> Full screen</button>
-        <button onClick={() => onAsk(`In “${app.title}”, change: `, true)} className="flex items-center gap-1.5 rounded-full border border-violet-400/50 px-3.5 py-1.5 text-xs text-violet-100 hover:bg-violet-500/10"><Pencil className="h-3.5 w-3.5" /> Change it</button>
-        <a href={app.editHref} className="flex items-center gap-1.5 rounded-full border border-white/15 px-3.5 py-1.5 text-xs text-neutral-400 hover:bg-white/5">Open in editor</a>
+      <div className="mt-3 flex gap-2">
+        <button onClick={onOpen} className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-violet-600 px-3.5 py-2.5 text-[14px] font-semibold text-white hover:bg-violet-500"><Play className="h-4 w-4" /> Play</button>
+        <button onClick={onEdit} className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-white/15 px-3.5 py-2.5 text-[14px] font-medium text-neutral-100 hover:bg-white/5"><Pencil className="h-4 w-4" /> Edit</button>
+      </div>
+      <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 px-1 text-[13px] text-neutral-400">
+        <button onClick={onFull} className="flex items-center gap-1 py-1 hover:text-neutral-100"><Maximize2 className="h-3.5 w-3.5" /> Full screen</button>
+        <button onClick={() => onAsk(`About the app “${app.title}”: `, true)} className="py-1 hover:text-neutral-100">Ask Kan</button>
         {app.tier !== 'earning' && (
-          <button onClick={() => onAsk(`How could the app “${app.title}” start making money? Look at it and its channel and give me the one best move.`)} className="rounded-full border border-yellow-400/40 px-3.5 py-1.5 text-xs text-yellow-100 hover:bg-yellow-400/10">How could it earn?</button>
+          <button onClick={() => onAsk(`How could the app “${app.title}” start making money? Look at it and its channel and give me the one best move.`)} className="py-1 hover:text-neutral-100">How could it earn?</button>
         )}
-        <button onClick={() => onAsk(`About the app “${app.title}”: `, true)} className="rounded-full border border-white/15 px-3.5 py-1.5 text-xs text-neutral-200 hover:bg-white/5">Ask Kan</button>
+        <a href={app.editHref} className="py-1 hover:text-neutral-100">Open its card</a>
       </div>
       {!app.isPublic && <p className="mt-2 text-[11px] text-neutral-600">Not published yet, so only you can go in.</p>}
     </div>
@@ -2044,7 +2061,8 @@ function AppPanel({ app, channel, onOpen, onFull, onAsk }: { app: CityData['apps
 }
 
 /** An app playing in the drawer, the city still there beside it. */
-function AppPlayer({ app, onBack, onFull }: { app: CityData['apps'][number]; onBack(): void; onFull(): void }) {
+function AppPlayer({ app, onBack, onEdit, onFull }: { app: CityData['apps'][number]; onBack(): void; onEdit(): void; onFull(): void }) {
+  const draft = isDraft(app.href);
   const tier = tierOf(app);
   return (
     <div className="-m-4 flex min-h-0 flex-1 flex-col">
@@ -2055,13 +2073,18 @@ function AppPlayer({ app, onBack, onFull }: { app: CityData['apps'][number]; onB
         <button onClick={onBack} className={`flex flex-shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${tier.cls}`}>
           <tier.Icon className="h-3 w-3" /> {app.price ?? tier.label}
         </button>
-        <a href={app.editHref} title="Edit: pricing, publishing and its thread" className="flex flex-shrink-0 items-center gap-1 rounded-full px-2 py-1 text-[12px] text-neutral-300 hover:bg-white/10 hover:text-white"><Pencil className="h-3.5 w-3.5" /> Edit</a>
+        {/* A draft has Edit in its own bar; a published app opens its draft to edit. */}
+        {!draft && <button onClick={onEdit} className="flex flex-shrink-0 items-center gap-1 rounded-full px-2 py-1 text-[12px] text-neutral-300 hover:bg-white/10 hover:text-white"><Pencil className="h-3.5 w-3.5" /> Edit</button>}
         <button onClick={onFull} title="Full screen" className="flex flex-shrink-0 items-center gap-1 rounded-full px-2 py-1 text-[12px] text-neutral-400 hover:bg-white/10 hover:text-white"><Maximize2 className="h-3.5 w-3.5" /></button>
       </div>
-      <iframe src={app.href} title={app.title} className="min-h-0 w-full flex-1 bg-white" allow="clipboard-write; microphone; camera" />
+      <iframe src={draft ? withParam(app.href, 'embed') : app.href} title={app.title} className="min-h-0 w-full flex-1 bg-white" allow="clipboard-write; microphone; camera" />
     </div>
   );
 }
+
+/** The owner's draft page, which draws its own bar (Edit, ⋯). */
+const isDraft = (href: string) => href.startsWith('/play/preview/');
+const withParam = (href: string, key: string) => `${href}${href.includes('?') ? '&' : '?'}${key}=1`;
 
 function ArrivalsPanel({ data, running, onSort }: { data: CityData; running: boolean; onSort: () => void }) {
   const a = data.arrivals;

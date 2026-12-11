@@ -36,7 +36,7 @@ import type { Metadata } from 'next';
 interface PageProps {
   params: Promise<{ appId: string }>;
   /** `?v=<versionId>` previews one release instead of the draft. */
-  searchParams: Promise<{ v?: string; topic?: string }>;
+  searchParams: Promise<{ v?: string; topic?: string; embed?: string; back?: string; edit?: string }>;
 }
 
 export const dynamic = 'force-dynamic';
@@ -49,7 +49,7 @@ export const metadata: Metadata = {
 
 export default async function PlaygroundPreviewPage({ params, searchParams }: PageProps) {
   const { appId } = await params;
-  const { v: versionId, topic } = await searchParams;
+  const { v: versionId, topic, embed, back: backTo, edit } = await searchParams;
 
   const session = await auth();
   // Opened from a phone's browser tab that isn't signed in yet: sign in and come
@@ -144,6 +144,11 @@ export default async function PlaygroundPreviewPage({ params, searchParams }: Pa
       versionLabel={version ? `Version ${version.version}` : null}
       versionIsLive={version ? version.id === app.publishedVersionId : false}
       canEdit={permission.canEdit}
+      publicHref={app.isPublic && app.shareToken ? `/play/${app.shareToken}` : null}
+      cardHref={app.cardId ? `/channel/${app.channelId}/card/${app.cardId}?app=${app.id}` : null}
+      startEditing={Boolean(edit) && permission.canEdit}
+      host={backTo ? 'back' : embed ? 'embed' : null}
+      selfHref={`/play/preview/${app.id}${versionId ? `?v=${encodeURIComponent(versionId)}` : ''}`}
       ahead={!version && (!app.publishedVersionId || hasUnpublishedChanges(app, await getPublishedVersion(app)))}
     />
   );

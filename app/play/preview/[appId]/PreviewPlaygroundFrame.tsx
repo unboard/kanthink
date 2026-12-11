@@ -1,7 +1,7 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import { RefreshCw, Eye, Rocket, Check, ExternalLink } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { ArrowUpRight, Check, ChevronLeft, ExternalLink, Loader2, MoreHorizontal, RefreshCw, Rocket, SquareKanban, History } from 'lucide-react';
 import { useAppStorage } from '@/lib/playground/useAppStorage';
 import { ChangeAppPanel } from './ChangeAppPanel';
 
@@ -19,20 +19,32 @@ interface Props {
   canEdit?: boolean;
   /** The public link serves something older than this draft (or nothing yet). */
   ahead?: boolean;
+  /** The public link, when there is one. */
+  publicHref?: string | null;
+  /** The card the app hangs off, with the app open: pricing, publishing, versions. */
+  cardHref?: string | null;
+  /**
+   * How this page is shown. `embed`: inside a host that already shows the title,
+   * so the bar drops it. `back`: full screen inside a host (the Market), so the bar
+   * carries the way back, and the host draws no bar of its own.
+   */
+  host?: 'embed' | 'back' | null;
+  /** This page on its own, for "Open in a new tab". */
+  selfHref?: string;
+  /** Open with the edit drawer already up (arrived from an Edit button elsewhere). */
+  startEditing?: boolean;
 }
 
 /**
  * Full-viewport owner preview.
  *
- * Deliberately thinner chrome than the public frame: no "Made with Kanthink"
- * footer (you know), just a title, a reload, and a note when the playground isn't
- * published yet. The iframe gets everything else.
+ * One quiet bar: the title (with a dot that says whether the public link has
+ * this), Edit, and a ⋯ menu for everything else. The iframe gets the rest.
  */
 export function PreviewPlaygroundFrame({
-  srcDoc, title, isPublished, appId, versionLabel, versionIsLive, canEdit, ahead,
+  srcDoc, title, isPublished, appId, versionLabel, versionIsLive, canEdit, ahead, publicHref, cardHref, host, selfHref, startEditing,
 }: Props) {
-  // Publishing from here: the draft you're looking at is the one you'd ship, so the
-  // button sits next to it instead of somewhere else in the app.
+  // Publishing from here: the draft you're looking at is the one you'd ship.
   const [pub, setPub] = useState<{ state: 'idle' | 'busy' | 'done' | 'error'; url?: string; error?: string }>({ state: 'idle' });
   const publish = async () => {
     if (!appId) return;
@@ -72,66 +84,73 @@ export function PreviewPlaygroundFrame({
   // eslint-disable-next-line react-hooks/set-state-in-effect -- reset on a new run or new code
   useEffect(() => { setCrash(null); }, [runId, srcDoc]);
 
+  const editable = Boolean(canEdit && appId && !versionLabel);
+  const published = isPublished || pub.state === 'done';
+  const current = pub.state === 'done' || !ahead;
+  const liveHref = pub.url ?? publicHref ?? null;
+
+  // Where this copy stands, in a few words: the dot by the title, and the top of the menu.
+  const status: { dot: string; text: string } = versionLabel
+    ? versionIsLive
+      ? { dot: 'bg-emerald-500', text: `${versionLabel} · on the public link` }
+      : { dot: 'bg-amber-500', text: `${versionLabel} · an older release` }
+    : !published
+      ? { dot: 'bg-neutral-400', text: 'Not published · only you can see it' }
+      : current
+        ? { dot: 'bg-emerald-500', text: 'Live · the public link has this' }
+        : { dot: 'bg-amber-500', text: 'Changes not on the public link yet' };
+
+  const back = () => window.parent.postMessage({ type: 'kanthink:close-app' }, window.location.origin);
+
   return (
     <div className="fixed inset-0 flex flex-col bg-white dark:bg-neutral-950">
-      <div className="flex-shrink-0 flex items-center justify-between gap-3 px-3 py-1.5 border-b border-neutral-200 dark:border-neutral-800 bg-white/90 dark:bg-neutral-950/90 backdrop-blur">
-        <div className="flex items-center gap-2 min-w-0">
-          <Eye className="w-3.5 h-3.5 text-violet-500 flex-shrink-0" />
-          <span className="text-xs font-medium text-neutral-800 dark:text-neutral-200 truncate">
-            {title}
-          </span>
-          {/* Which copy this is. An old release running under the app's own title
-              is indistinguishable from the draft otherwise, and the whole reason to
-              open one is to compare it against what you have now. */}
-          {versionLabel ? (
-            <span className={`flex-shrink-0 px-1.5 py-0.5 rounded text-[10px] font-medium ${
-              versionIsLive
-                ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
-            }`}>
-              {versionLabel}{versionIsLive ? ' — live' : ''}
-            </span>
-          ) : !isPublished ? (
-            <span className="flex-shrink-0 px-1.5 py-0.5 rounded text-[10px] font-medium bg-neutral-100 dark:bg-neutral-800 text-neutral-500 dark:text-neutral-400">
-              Preview — not published
-            </span>
-          ) : (
-            <span className="flex-shrink-0 px-1.5 py-0.5 rounded text-[10px] font-medium bg-violet-500/15 text-violet-600 dark:text-violet-400">
-              {ahead ? 'Newest — not on the public link yet' : 'Newest — same as the public link'}
-            </span>
-          )}
-        </div>
-        <div className="flex items-center gap-1.5">
-        {canEdit && appId && !versionLabel && ahead && pub.state !== 'done' && (
-          <button
-            onClick={publish}
-            disabled={pub.state === 'busy'}
-            title={pub.error || (isPublished ? 'Put this version on the public link' : 'Publish this app')}
-            className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-violet-600 text-white hover:bg-violet-500 disabled:opacity-60 transition-colors"
-          >
-            <Rocket className="w-3.5 h-3.5" />
-            {pub.state === 'busy' ? 'Publishing…' : pub.state === 'error' ? 'Try again' : isPublished ? 'Publish this version' : 'Publish'}
+      <div className="flex h-11 flex-shrink-0 items-center gap-1 border-b border-neutral-200 bg-white px-1.5 dark:border-neutral-800 dark:bg-neutral-950">
+        {host === 'back' && (
+          <button onClick={back} aria-label="Back" className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-lg text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100">
+            <ChevronLeft className="h-5 w-5" />
           </button>
         )}
-        {pub.state === 'done' && (
-          pub.url ? (
-            <a href={pub.url} target="_blank" rel="noreferrer" className="flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/10">
-              <Check className="w-3.5 h-3.5" /> Live <ExternalLink className="w-3 h-3" />
-            </a>
-          ) : (
-            <span className="flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400"><Check className="w-3.5 h-3.5" /> Live</span>
-          )
-        )}
-        {canEdit && appId && !versionLabel && <ChangeAppPanel appId={appId} runtimeError={crash} />}
-        <button
-          onClick={() => setRunId((n) => n + 1)}
-          title="Restart the app"
-          className="flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors"
-        >
-          <RefreshCw className="w-3.5 h-3.5" />
-          Restart
-        </button>
+        <div className="flex min-w-0 flex-1 items-center gap-2 pl-1.5" title={status.text}>
+          <span className={`h-2 w-2 flex-shrink-0 rounded-full ${status.dot}`} />
+          {host !== 'embed' && (
+            <span className="truncate text-[14px] font-semibold text-neutral-900 dark:text-neutral-100">{title}</span>
+          )}
+          {/* An old release under the app's own title would pass for the draft otherwise. */}
+          {versionLabel && (
+            <span className="flex-shrink-0 rounded bg-neutral-100 px-1.5 py-0.5 text-[11px] font-medium text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300">{versionLabel}</span>
+          )}
+          {pub.state === 'done' && (
+            <span className="flex flex-shrink-0 items-center gap-1 text-[12px] font-medium text-emerald-600 dark:text-emerald-400"><Check className="h-3.5 w-3.5" /> Published</span>
+          )}
         </div>
+
+        {editable && <ChangeAppPanel appId={appId!} runtimeError={crash} startOpen={startEditing} />}
+
+        <MoreMenu status={status.text}>
+          {editable && !current && (
+            <MenuRow
+              icon={pub.state === 'busy' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Rocket className="h-4 w-4" />}
+              onClick={() => void publish()}
+              keepOpen={pub.state === 'busy'}
+              tone="accent"
+            >
+              {pub.state === 'busy' ? 'Publishing…' : pub.state === 'error' ? `${pub.error ?? 'Couldn’t publish'}. Try again` : published ? 'Publish these changes' : 'Publish'}
+            </MenuRow>
+          )}
+          {published && liveHref && !versionLabel && (
+            <MenuRow icon={<ExternalLink className="h-4 w-4" />} href={liveHref} newTab>Open the public link</MenuRow>
+          )}
+          <MenuRow icon={<RefreshCw className="h-4 w-4" />} onClick={() => setRunId((n) => n + 1)}>Restart the app</MenuRow>
+          {versionLabel && appId && (
+            <MenuRow icon={<History className="h-4 w-4" />} href={`/play/preview/${appId}`}>Back to the newest</MenuRow>
+          )}
+          {cardHref && (
+            <MenuRow icon={<SquareKanban className="h-4 w-4" />} href={cardHref} top>Open its card</MenuRow>
+          )}
+          {host && selfHref && (
+            <MenuRow icon={<ArrowUpRight className="h-4 w-4" />} href={selfHref} newTab>Open in a new tab</MenuRow>
+          )}
+        </MoreMenu>
       </div>
       <iframe
         ref={frameRef}
@@ -143,5 +162,71 @@ export function PreviewPlaygroundFrame({
         title={title}
       />
     </div>
+  );
+}
+
+/** The ⋯ button and what's behind it. Closes on a pick, a tap away, or Escape. */
+function MoreMenu({ status, children }: { status: string; children: React.ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: PointerEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+    document.addEventListener('pointerdown', away);
+    window.addEventListener('keydown', esc);
+    return () => { document.removeEventListener('pointerdown', away); window.removeEventListener('keydown', esc); };
+  }, [open]);
+
+  return (
+    <div ref={ref} className="relative flex-shrink-0">
+      <button
+        onClick={() => setOpen((o) => !o)}
+        aria-label="More"
+        aria-expanded={open}
+        className={`flex h-8 w-8 items-center justify-center rounded-lg text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100 ${open ? 'bg-neutral-100 text-neutral-900 dark:bg-neutral-800 dark:text-neutral-100' : ''}`}
+      >
+        <MoreHorizontal className="h-5 w-5" />
+      </button>
+      {open && (
+        <div
+          role="menu"
+          onClick={(e) => { if (!(e.target as HTMLElement).closest('[data-keep-open]')) setOpen(false); }}
+          className="absolute right-0 top-[calc(100%+6px)] z-40 w-64 overflow-hidden rounded-xl border border-neutral-200 bg-white py-1 shadow-xl dark:border-neutral-800 dark:bg-neutral-900"
+        >
+          <p className="px-3 pb-1.5 pt-2 text-[12px] text-neutral-500 dark:text-neutral-400">{status}</p>
+          {children}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function MenuRow({ icon, children, onClick, href, newTab, top, keepOpen, tone }: {
+  icon: React.ReactNode;
+  children: React.ReactNode;
+  onClick?: () => void;
+  href?: string;
+  newTab?: boolean;
+  /** Leave any frame this page is shown in (a card is a whole page, not an app). */
+  top?: boolean;
+  keepOpen?: boolean;
+  tone?: 'accent';
+}) {
+  const cls = `flex w-full items-center gap-2.5 px-3 py-2.5 text-left text-[14px] hover:bg-neutral-100 dark:hover:bg-neutral-800 ${
+    tone === 'accent' ? 'font-medium text-violet-700 dark:text-violet-300' : 'text-neutral-800 dark:text-neutral-100'
+  }`;
+  const iconEl = <span className={tone === 'accent' ? '' : 'text-neutral-400'}>{icon}</span>;
+  if (href) {
+    return (
+      <a role="menuitem" href={href} target={newTab ? '_blank' : top ? '_top' : undefined} rel={newTab ? 'noreferrer' : undefined} className={cls}>
+        {iconEl}{children}
+      </a>
+    );
+  }
+  return (
+    <button role="menuitem" onClick={onClick} data-keep-open={keepOpen ? '' : undefined} className={cls}>
+      {iconEl}{children}
+    </button>
   );
 }

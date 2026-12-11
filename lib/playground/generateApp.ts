@@ -2,8 +2,8 @@ import { NextResponse } from 'next/server';
 import { releaseView } from '@/lib/playground/appRelease';
 import { runStructured } from './generateClient';
 import { db } from '@/lib/db';
-import { cards, tasks, playgroundApps } from '@/lib/db/schema';
-import { eq, and, asc } from 'drizzle-orm';
+import { cards, tasks, playgroundApps, channels } from '@/lib/db/schema';
+import { eq, and, asc, desc, ne, isNotNull } from 'drizzle-orm';
 import { ensureSchema } from '@/lib/db/ensure-schema';
 import { requirePermission, PermissionError } from '@/lib/api/permissions';
 import { createNotification } from '@/lib/notifications/createNotification';
@@ -40,8 +40,9 @@ import {
   type ResolvedDep,
 } from '@/lib/playground/runtime';
 import { cleanThread, stripOptimistic } from '@/lib/playground/thread';
-import { normalizeStyle, resolveStyle, stylePrompt, type AppStyle } from '@/lib/playground/style/tokens';
-import { pickStyle } from '@/lib/playground/style/autoPick';
+import { syntaxError } from '@/lib/playground/syntaxCheck';
+import { ART_SCHEMA, artDirectionPrompt, normalizeStyle, resolveStyle, styleForLook, styleFromArt, stylePrompt, takenLook, type AppStyle, type TakenLook } from '@/lib/playground/style/tokens';
+import { heuristicLook, pickStyle } from '@/lib/playground/style/autoPick';
 import { isStylePass, passPrompt, PASS_LABEL, type StylePass } from '@/lib/playground/style/passes';
 import { checkDesign, findingsBrief } from '@/lib/playground/style/slopCheck';
 import { paymentContract, paymentPassPrompt } from '@/lib/playground/payments/contract';
@@ -561,7 +562,7 @@ const EMPTY_UPDATE = 'Update the app based on everything discussed in this threa
 
 const REQUIREMENT_RECOVERY_MODEL_ID = 'gemini-3.1-flash-lite';
 
-const RESPONSE_SCHEMA = {
+const RESPONSE_SCHEMA: { type: 'object'; properties: Record<string, unknown>; required: string[] } = {
   type: 'object',
   properties: {
     title: { type: 'string', description: 'A short 3-6 word app name (e.g. "Pomodoro Timer")' },
@@ -581,6 +582,13 @@ const RESPONSE_SCHEMA = {
     },
   },
   required: ['title', 'summary', 'code', 'notes', 'designNotes', 'dependencies', 'requirements'],
+};
+
+/** A first build also returns its art direction, so the look is the builder's own. */
+const ART_RESPONSE_SCHEMA = {
+  ...RESPONSE_SCHEMA,
+  properties: { art: ART_SCHEMA, ...RESPONSE_SCHEMA.properties },
+  required: ['art', ...RESPONSE_SCHEMA.required],
 };
 
 export interface GenerateRequest {
@@ -901,14 +909,18 @@ async function runGeneration(
     keys.google ? 'google' : keys.openai ? 'openai' : keys.anthropic ? 'anthropic' : undefined;
   const preflightKey = preflightProvider ? keys[preflightProvider]?.apiKey : undefined;
 
-  // The app's style. Kan picks one on the first build, so nobody has to, running
-  // alongside preflight so it adds no wait. Apps from before styles existed keep
-  // building exactly as they did until their owner chooses one, because a style
-  // arriving uninvited mid-iteration would be the drift EDIT PRESERVATION forbids.
+  // The app's style. On a first build the builder designs it itself (see
+  // artDirects below): the model writing the app is the one with the taste, and a
+  // catalog pick made by a small model beforehand is what made every app look alike.
+  // A design pass on an app from before styles existed still picks from the catalog.
+  // Apps from before styles existed otherwise keep building exactly as they did until
+  // their owner chooses one, because a style arriving uninvited mid-iteration would be
+  // the drift EDIT PRESERVATION forbids.
   const storedStyle = normalizeStyle(app.style);
+  const artDirects = !storedStyle && !isIteration && !pass;
   const stylePick: Promise<AppStyle | null> = storedStyle
     ? Promise.resolve(storedStyle)
-    : !isIteration || pass
+    : pass
       ? pickStyle({
           brief: [
             `APP: ${app.title}`,
@@ -1066,7 +1078,22 @@ async function runGeneration(
     });
   }
 
-  const style = await stylePick;
+  // The looks this person's recent apps already have, so a new one goes somewhere
+  // else. Without this a model with a favorite (warm paper and a serif, say) hands
+  // every app the same one, and the portfolio ends up as samey as the old catalog.
+  const takenLooks: TakenLook[] = artDirects
+    ? await db
+        .select({ title: playgroundApps.title, style: playgroundApps.style })
+        .from(playgroundApps)
+        .innerJoin(channels, eq(channels.id, playgroundApps.channelId))
+        .where(and(eq(channels.ownerId, session.user.id), ne(playgroundApps.id, app.id), isNotNull(playgroundApps.style)))
+        .orderBy(desc(playgroundApps.updatedAt))
+        .limit(6)
+        .then((rows) => rows.map((r) => takenLook(r.title, r.style)).filter((t): t is TakenLook => !!t))
+        .catch(() => [])
+    : [];
+
+  let style = await stylePick;
   if (style && !storedStyle) {
     await db.update(playgroundApps).set({ style, updatedAt: new Date() }).where(eq(playgroundApps.id, app.id));
   }
@@ -1194,6 +1221,8 @@ ${body.prompt}${imageNote}${iterationReminder}`;
     dependencies?: string[];
     /** The running contract, carried forward and updated each turn. */
     requirements?: string;
+    /** The builder's art direction, on a first build. */
+    art?: unknown;
 
   }
 
@@ -1224,7 +1253,7 @@ ${body.prompt}${imageNote}${iterationReminder}`;
   const runtimeSection = buildRuntimeSection(seeded.deps)
     + (canvasApp ? `\n\n${CANVAS_PROMPT}` : '')
     + (smallGame ? `\n\n${GAME_PROMPT}` : '')
-    + (resolvedStyle ? `\n\n${stylePrompt(resolvedStyle)}` : '')
+    + (resolvedStyle ? `\n\n${stylePrompt(resolvedStyle)}` : artDirects ? `\n\n${artDirectionPrompt(null, takenLooks)}` : '')
     + `\n\n${paymentContract(payments.settings)}`;
 
   // Claude's adaptive thinking has no separate budget: it spends from max_tokens, so
@@ -1256,6 +1285,10 @@ ${body.prompt}${imageNote}${iterationReminder}`;
   let patchOutcome: 'applied' | 'declined' | 'rejected' | null = null;
   /** Set when a rewrite came back missing something the current code does. */
   let capabilityLoss: CapabilityLoss | null = null;
+  /** Set when the code came back unparseable twice: nothing is saved. */
+  let brokenCode: { message: string; line: number } | null = null;
+  // A broken current file can't be held to a higher standard than itself.
+  const currentParses = !currentCode || !syntaxError(currentCode);
 
   try {
     if (patchMode && currentCode) {
@@ -1285,7 +1318,13 @@ ${body.prompt}${imageNote}${iterationReminder}`;
             requirements?: string;
           };
           const result = applyCodeEdits(currentCode, patch.edits ?? []);
-          if (result.ok) {
+          const patchBroke = result.ok && currentParses ? syntaxError(result.code) : null;
+          if (result.ok && patchBroke) {
+            // The edits applied but left the file unparseable (a half-replaced
+            // block, a dropped brace). The rewrite below starts from the working file.
+            patchOutcome = 'rejected';
+            console.warn('[playground] patch broke the syntax, rewriting instead:', patchBroke.message);
+          } else if (result.ok) {
             patchOutcome = 'applied';
             // Title, summary and dependencies belong to the app, not to this edit —
             // a cosmetic change doesn't rename the app or add a library.
@@ -1343,7 +1382,7 @@ ${body.prompt}${imageNote}${iterationReminder}`;
         systemInstruction: SYSTEM_PROMPT + runtimeSection,
         userText: userMessage,
         images: imageParts.map((p) => p.inlineData),
-        schema: RESPONSE_SCHEMA,
+        schema: artDirects ? ART_RESPONSE_SCHEMA : RESPONSE_SCHEMA,
         schemaName: 'generated_app',
         // A whole single-file app plus design notes. Every model in the picker
         // tops out well above this, so it is a ceiling for runaway generations,
@@ -1370,6 +1409,39 @@ ${body.prompt}${imageNote}${iterationReminder}`;
 
       parsed = JSON.parse(response.text || '') as ParsedBuild;
 
+      // Code that won't even compile. Valid JSON is no guarantee: when a model
+      // forgets to escape one quote in the code, JSON mode reads it as the end of
+      // the string, and the file stops mid-line (see syntaxCheck). It's a slip, not
+      // a pattern, so the same request once more nearly always comes back whole.
+      const firstBroken = parsed?.code ? syntaxError(parsed.code) : null;
+      if (firstBroken) {
+        console.warn('[playground] build came back unparseable, retrying:', firstBroken.message, response.finishReason ?? '');
+        await progress?.step('The code came back cut off — writing it again');
+        const again = await runStructured({
+          model,
+          apiKey,
+          systemInstruction: SYSTEM_PROMPT + runtimeSection,
+          userText: userMessage,
+          images: imageParts.map((p) => p.inlineData),
+          schema: artDirects ? ART_RESPONSE_SCHEMA : RESPONSE_SCHEMA,
+          schemaName: 'generated_app',
+          maxOutputTokens: rewriteCeiling,
+          signal: deadline,
+        });
+        addUsage(again);
+        let second: ParsedBuild | null = null;
+        if (!again.truncated) {
+          try { second = JSON.parse(again.text || '') as ParsedBuild; } catch { second = null; }
+        }
+        const secondBroken = second?.code ? syntaxError(second.code) : { message: 'no code', line: 0 };
+        if (second && !secondBroken) {
+          // The first attempt's art direction stands if the second didn't return one.
+          parsed = { ...second, art: second.art ?? parsed.art };
+        } else {
+          brokenCode = firstBroken;
+        }
+      }
+
       // A rewrite regenerates the whole file, which is the one moment a working
       // feature can vanish without anyone asking. Check before persisting, and give
       // the model one chance to put back what it dropped.
@@ -1395,6 +1467,8 @@ ${body.prompt}${imageNote}${iterationReminder}`;
           if (!retry.truncated) {
             try {
               const second = JSON.parse(retry.text || '') as ParsedBuild;
+              // A retry that put the feature back but broke the file is no better.
+              if (second.code && syntaxError(second.code)) throw new Error('unparseable retry');
               const stillLost = second.code
                 ? capabilitiesLost(currentCode, second.code, authorisedRemovals)
                 : capabilityLoss;
@@ -1432,6 +1506,19 @@ ${body.prompt}${imageNote}${iterationReminder}`;
     return NextResponse.json({ error: `${model.label} returned no code` }, { status: 502 });
   }
 
+  // Twice it came back as code that won't compile. Saving it would swap a working
+  // app (or the building spinner) for a white screen.
+  if (brokenCode) {
+    return NextResponse.json(
+      {
+        error:
+          `${model.label} sent back code that was cut off partway (line ${brokenCode.line}), twice, ` +
+          `so it wasn't saved${currentCode ? ' and your app is untouched' : ''}. Try again, or pick another model.`,
+      },
+      { status: 502 }
+    );
+  }
+
   // Two attempts and it still came back without features the app already had. Keep
   // the working app. Shipping this would trade a change nobody can see for a
   // regression they will find later, after building three more turns on top of it.
@@ -1449,6 +1536,12 @@ ${body.prompt}${imageNote}${iterationReminder}`;
   }
 
   await progress?.step('Checking and saving');
+  // A first build designed its own look. If the art came back unusable, the
+  // keyword match picks a catalog look instead, so the app is never left unstyled.
+  if (artDirects && !style) {
+    style = styleFromArt(parsed.art)
+      ?? styleForLook(heuristicLook([app.title, card.title, body.prompt].join('\n')), 'kan');
+  }
   await progress?.detail(parsed.notes);
 
   // Persist the build onto the app row, and append the turn to the app's thread.
