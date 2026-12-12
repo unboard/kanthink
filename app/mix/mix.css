@@ -94,10 +94,39 @@
 
 /* The cloud */
 
+.mix-top {
+  --cloud: clamp(190px, 33vh, 380px);
+  position: relative;
+  flex: 0 0 auto;
+  height: calc(var(--cloud) + 36px);
+  transition: height 0.75s cubic-bezier(0.3, 0.75, 0.2, 1);
+}
+.mix-top > * {
+  transition: opacity 0.35s 0.55s;
+}
+/* Put away: the ingredients are specks in a strip, and the table has the room. */
+.mix-top.is-away {
+  height: 46px;
+}
+.mix-top.is-away > :not(.mix-strip) {
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 0.16s, visibility 0s 0.16s;
+}
+.mix-strip {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  width: 100%;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--soft);
+}
+
 .mix-cloud {
   position: relative;
   flex: 0 0 auto;
-  height: clamp(190px, 33vh, 380px);
+  height: var(--cloud);
   overflow: auto hidden;
   scrollbar-width: none;
   overscroll-behavior-x: contain;
@@ -207,6 +236,20 @@
 .mix-board svg {
   display: block;
 }
+.mix-layer {
+  position: absolute;
+  inset: 0;
+}
+/* Pictures of what's under and over the thing in hand, kept while it moves. */
+.is-split > .mix-layer {
+  will-change: transform;
+}
+.mix-board .mix-layer + .mix-layer {
+  pointer-events: none;
+}
+.mix-board .mix-layer [data-el] {
+  pointer-events: auto;
+}
 .mix-board.is-baking [data-el] {
   opacity: 0;
 }
@@ -263,8 +306,8 @@
 
 .mix-sel {
   position: absolute;
-  outline: 2px solid var(--pop);
-  outline-offset: 3px;
+  /* A light ring inside the colored one, so it shows on any canvas. */
+  box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--pop);
   pointer-events: none;
 }
 .mix-grip {
@@ -279,6 +322,19 @@
   pointer-events: auto;
   cursor: nwse-resize;
   touch-action: none;
+}
+
+/* The cursor in words being typed on a canvas. */
+.mix-caret {
+  animation: mix-caret 1.1s steps(1) infinite;
+}
+@keyframes mix-caret {
+  55% {
+    opacity: 0;
+  }
+}
+.mix-board [data-el] text {
+  cursor: text;
 }
 
 .mix textarea,
@@ -300,9 +356,8 @@
 }
 
 @media (max-width: 640px) {
-  .mix-cloud {
-    height: 27vh;
-    min-height: 170px;
+  .mix-top {
+    --cloud: max(27vh, 170px);
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -310,7 +365,8 @@
   .mix-condense {
     animation: none;
   }
-  .mix-piece {
+  .mix-piece,
+  .mix-top {
     transition: none;
   }
 }

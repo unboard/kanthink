@@ -93,6 +93,8 @@ export interface RenderOpts {
   width?: number
   height?: number
   hidden?: Set<string>
+  /** Part of a canvas on the page: `over` is drawn above the rest, `loose` is in someone's hand and isn't cropped. */
+  layer?: 'over' | 'loose'
 }
 
 export function sideSvg(side: Side, format: Format, plan: Pick<Plan, 'fonts' | 'palette'>, pieces: Piece[], facts: Facts, measure: Measure, opts: RenderOpts): string {
@@ -141,7 +143,7 @@ export function sideSvg(side: Side, format: Format, plan: Pick<Plan, 'fonts' | '
     }
   }
   let clip = ''
-  if (opts.clip) {
+  if (opts.clip && opts.layer !== 'loose') {
     const d = format.spec ? shapePath(format.spec, 0) : null
     const id = `${opts.uid}clip`
     const { trim } = format
@@ -151,7 +153,7 @@ export function sideSvg(side: Side, format: Format, plan: Pick<Plan, 'fonts' | '
     clip = ` clip-path="url(#${id})"`
   }
   const view = opts.clip ? format.trim : { x: 0, y: 0, w: W, h: H }
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${n(view.x)} ${n(view.y)} ${n(view.w)} ${n(view.h)}" width="${opts.width ?? '100%'}" height="${opts.height ?? '100%'}">${opts.fontCss ? `<style>${opts.fontCss}</style>` : ''}<defs>${defs.join('')}</defs><g${clip}><rect x="0" y="0" width="${n(W)}" height="${n(H)}" fill="${safeHex(side.bg, '#ffffff')}"/>${body.join('')}</g></svg>`
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${n(view.x)} ${n(view.y)} ${n(view.w)} ${n(view.h)}" width="${opts.width ?? '100%'}" height="${opts.height ?? '100%'}"${opts.layer === 'loose' ? ' overflow="visible"' : ''}>${opts.fontCss ? `<style>${opts.fontCss}</style>` : ''}<defs>${defs.join('')}</defs><g${clip}>${opts.layer ? '' : `<rect x="0" y="0" width="${n(W)}" height="${n(H)}" fill="${safeHex(side.bg, '#ffffff')}"/>`}${body.join('')}</g></svg>`
 }
 
 /** What a careful eye would flag, measured rather than guessed. Handed to the second look. */

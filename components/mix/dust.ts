@@ -33,8 +33,27 @@ interface Drift {
   color: string
 }
 
+/** A speck of an ingredient that's been put away: it flies up, then floats about until it's called back. */
+interface Mote {
+  url: string
+  u: number
+  v: number
+  /** Widths of the strip per second, either way. */
+  roam: number
+  ph: number
+  size: number
+  color: string
+  from: { x: number; y: number } | null
+  to: { x: number; y: number } | null
+  bend: number
+  start: number
+  span: number
+  /** Only along for the flight. */
+  brief: boolean
+}
+
 type Dot = [u: number, v: number, color: string]
-type Rect = { left: number; top: number; width: number; height: number }
+export type Rect = { left: number; top: number; width: number; height: number }
 
 const MAX_DOTS = 190
 const samples = new Map<string, Promise<Dot[]>>()
@@ -77,6 +96,9 @@ export class Dust {
   private drift: Drift[] = []
   private swirl: (() => Rect | null) | null = null
   private fade = 0
+  private motes: Mote[] = []
+  private home: (() => Rect | null) | null = null
+  private odd = false
   private raf = 0
   private g: CanvasRenderingContext2D
   private dpr = 1
@@ -92,6 +114,10 @@ export class Dust {
     this.dpr = Math.min(1.5, window.devicePixelRatio || 1)
     this.canvas.width = Math.round(window.innerWidth * this.dpr)
     this.canvas.height = Math.round(window.innerHeight * this.dpr)
+    // Sized by what's drawn: 100vh on a phone is taller than the window while the address bar shows.
+    this.canvas.style.width = `${window.innerWidth}px`
+    this.canvas.style.height = `${window.innerHeight}px`
+    if (this.motes.length) this.wake()
   }
 
   palette(colors: string[]) {
@@ -144,14 +170,82 @@ export class Dust {
     await new Promise((r) => setTimeout(r, delay + span + 130))
   }
 
+  /** Have the specks ready, so putting things away starts at once. */
+  ready(urls: string[]) {
+    for (const u of urls) void sample(u)
+  }
+
+  /** Ingredients come apart and float up to `home`. */
+  lift(items: { url: string; rect: Rect }[], home: () => Rect | null) {
+    this.home = home
+    for (const { url, rect } of items)
+      void sample(url).then((dots) => {
+        if (this.home !== home || !dots.length) return
+        const now = performance.now()
+        const late = Math.random() * 260
+        for (let i = 0; i < Math.min(34, dots.length); i++) {
+          const [u, v, color] = dots[Math.floor(Math.random() * dots.length)]
+          this.motes.push({
+            url, color, brief: i >= 8,
+            u: Math.random(), v: Math.random(), roam: rand(0.003, 0.014) * (Math.random() < 0.5 ? -1 : 1), ph: Math.random() * 99,
+            size: rand(2.4, 6),
+            from: { x: rect.left + u * rect.width, y: rect.top + v * rect.height }, to: null,
+            bend: rand(-70, 70), start: now + late + Math.random() * 200, span: this.still ? 1 : rand(700, 1150),
+          })
+        }
+        this.wake()
+      })
+  }
+
+  /** And back down into their shapes. */
+  lower(items: { url: string; rect: Rect }[]) {
+    const at = new Map(items.map((i) => [i.url, i.rect]))
+    const now = performance.now()
+    for (const m of this.motes) {
+      const r = at.get(m.url)
+      const here = this.float(m, now)
+      m.from = here ?? m.from
+      m.to = r ? { x: r.left + Math.random() * r.width, y: r.top + Math.random() * r.height } : { x: (here?.x ?? 0) + m.bend, y: (here?.y ?? 0) + 120 }
+      m.brief = true
+      m.start = now + Math.random() * 180
+      m.span = this.still ? 1 : rand(520, 820)
+    }
+    this.wake()
+  }
+
+  /** Gone without ceremony, when another mix opens. */
+  clear() {
+    this.motes = []
+    this.home = null
+    this.wake()
+  }
+
+  private float(m: Mote, t: number, box = this.home?.()) {
+    if (!box) return null
+    const s = this.still ? 0 : t / 1000
+    const u = (((m.u + s * m.roam) % 1) + 1) % 1
+    return { x: box.left - 20 + u * (box.width + 40), y: box.top + 8 + m.v * (box.height - 16) + Math.sin(s * 0.7 + m.ph) * 5 }
+  }
+
   private wake() {
     if (!this.raf) this.raf = requestAnimationFrame(this.frame)
   }
 
   private frame = (t: number) => {
     const { g, dpr } = this
+    const home = this.motes.length ? (this.home?.() ?? null) : null
+    const calm = !!home && !this.specks.length && !this.swirl && this.fade <= 0 && this.motes.every((m) => !m.brief && t > m.start + m.span)
+    // Floating about needs half the frames and only its own strip, and sits under menus.
+    this.canvas.style.zIndex = calm ? '1' : ''
+    this.odd = !this.odd
+    if (calm && this.odd && !this.still) {
+      this.raf = requestAnimationFrame(this.frame)
+      return
+    }
     g.setTransform(dpr, 0, 0, dpr, 0, 0)
-    g.clearRect(0, 0, window.innerWidth, window.innerHeight)
+    if (calm && this.calm) g.clearRect(0, home.top - 12, window.innerWidth, home.height + 24)
+    else g.clearRect(0, 0, window.innerWidth, window.innerHeight)
+    this.calm = calm
 
     const area = this.swirl?.()
     this.fade = Math.max(0, Math.min(1, this.fade + (area ? 0.03 : -0.025)))
@@ -190,13 +284,40 @@ export class Dust {
     this.specks.length = live
     g.globalAlpha = 1
 
-    if (live || this.fade > 0 || area) this.raf = requestAnimationFrame(this.frame)
+    let kept = 0
+    for (const m of this.motes) {
+      const p = Math.max(0, Math.min(1, (t - m.start) / m.span))
+      if (p >= 1 && m.brief) continue
+      this.motes[kept++] = m
+      const end = m.to ?? this.float(m, t, home)
+      if (!end) continue
+      let { x, y } = end
+      let size = m.size
+      g.globalAlpha = 0.9
+      if (p < 1 && m.from) {
+        const e = ease(p)
+        const q = 1 - e
+        x = q * m.from.x + e * end.x + Math.sin(e * Math.PI) * m.bend
+        y = q * m.from.y + e * end.y
+        if (m.brief) {
+          size *= m.to ? 1 + e * 0.5 : 1 - e * 0.4
+          g.globalAlpha = p > 0.8 ? (1 - p) / 0.2 : 0.9
+        }
+      }
+      g.fillStyle = m.color
+      g.fillRect(x - size / 2, y - size / 2, size, size)
+    }
+    this.motes.length = kept
+    g.globalAlpha = 1
+
+    if (live || this.fade > 0 || area || (kept && !(this.still && calm))) this.raf = requestAnimationFrame(this.frame)
     else {
       this.raf = 0
       this.drift = []
     }
   }
   private last: Rect | null = null
+  private calm = false
 
   stop() {
     cancelAnimationFrame(this.raf)

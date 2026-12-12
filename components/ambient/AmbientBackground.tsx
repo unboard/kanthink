@@ -7,8 +7,9 @@ import { SporeBackground } from './SporeBackground';
 // Routes that paint their own full-viewport surface over the whole app. The
 // spore canvas is completely hidden behind them but keeps repainting, and on
 // /watch that invisible work competes with video decode for the GPU — which is
-// what made desktop playback stutter. Skip it entirely there.
-const NO_AMBIENT = [/^\/watch(\/|$)/];
+// what made desktop playback stutter. On /mix it was most of the work in every frame of a
+// drag. Skip it entirely there.
+const NO_AMBIENT = [/^\/(watch|mix)(\/|$)/];
 
 export function AmbientBackground() {
   const pathname = usePathname();

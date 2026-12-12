@@ -137,5 +137,12 @@ export interface MixProject {
   updatedAt: number
 }
 
+/** The other way round, for words edited as they read: a phone number that's still there stays linked to the business's. */
+export const unfillFacts = (text: string, facts: Facts, was: string) => {
+  let out = text
+  for (const k of ['name', 'phone', 'web'] as const) if (was.includes(`{${k}}`)) out = out.replace(facts[k].trim() || FACT_BLANKS[k], () => `{${k}}`)
+  return out
+}
+
 export const fillFacts = (text: string, facts: Facts) =>
   text.replace(/\{(name|phone|web)\}/g, (_, k: keyof Facts) => facts[k].trim() || FACT_BLANKS[k])

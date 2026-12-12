@@ -35,6 +35,13 @@ export const PRODUCT_UPDATE_KIND_LABELS: Record<ProductUpdateKind, string> = {
 
 export const PRODUCT_UPDATES: ProductUpdate[] = [
   {
+    id: 'the-mix-type-in-place',
+    date: '2026-12-12',
+    kind: 'workflow',
+    title: 'Type right on your designs in The Mix',
+    body: 'Tap words on a piece, then tap again and type where the cursor is. The full-screen button floats your ingredients up out of the way so the whole screen is for editing; tap them to bring them back.',
+  },
+  {
     id: 'the-mix-harvest',
     date: '2026-12-12',
     kind: 'capability',
