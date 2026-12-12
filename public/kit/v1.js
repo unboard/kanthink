@@ -551,6 +551,8 @@ export const InfiniteCanvas = forwardRef(function InfiniteCanvas({
   toolbar = true, background = 'dots', className, children,
 }, ref) {
   const rootRef = useRef(null);
+  const worldRef = useRef(null);
+  const [narrow, setNarrow] = useState(false); // too slim for the whole toolbar
   const [view, setView] = useState({ x: 0, y: 0, z: 1 });
   const viewRef = useRef(view); viewRef.current = view;
   const itemsRef = useRef(items); itemsRef.current = items;
@@ -591,12 +593,14 @@ export const InfiniteCanvas = forwardRef(function InfiniteCanvas({
     setView({ z: nz, x: px - ((px - v.x) / v.z) * nz, y: py - ((py - v.y) / v.z) * nz });
   };
   const zoomBy = (f) => { const r = rootRef.current.getBoundingClientRect(); zoomAt(r.left + r.width / 2, r.top + r.height / 2, viewRef.current.z * f); };
+  const fitted = useRef(null);
   const fit = (list = itemsRef.current) => {
+    const show = (v) => { fitted.current = v; setView(v); };
     const el = rootRef.current; if (!el) return;
     const r = el.getBoundingClientRect(), b = bboxOf(list);
-    if (!b || !r.width) { setView({ x: r.width / 2, y: r.height / 2, z: 1 }); return; }
+    if (!b || !r.width) { show({ x: r.width / 2, y: r.height / 2, z: 1 }); return; }
     const pad = 80, z = clampZoom(Math.min((r.width - pad * 2) / Math.max(b.w, 1), (r.height - pad * 2) / Math.max(b.h, 1), 1));
-    setView({ z, x: r.width / 2 - (b.x + b.w / 2) * z, y: r.height / 2 - (b.y + b.h / 2) * z });
+    show({ z, x: r.width / 2 - (b.x + b.w / 2) * z, y: r.height / 2 - (b.y + b.h / 2) * z });
   };
   const center = () => { const r = rootRef.current.getBoundingClientRect(); return screenToWorld(r.left + r.width / 2, r.top + r.height / 2); };
 
@@ -610,6 +614,19 @@ export const InfiniteCanvas = forwardRef(function InfiniteCanvas({
 
   // First paint: everything in view.
   useLayoutEffect(() => { fit(); }, []);
+
+  useLayoutEffect(() => {
+    const el = rootRef.current, born = performance.now();
+    const read = () => {
+      setNarrow(el.clientWidth > 0 && el.clientWidth < 460);
+      // The app's styles can land after the first paint, when the board had no real size to fit to.
+      if (fitted.current === viewRef.current && performance.now() - born < 5000) fit();
+    };
+    read();
+    const ro = new ResizeObserver(read);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   // Wheel: pan; pinch or ctrl/cmd + wheel: zoom at the pointer. Non-passive so the page never scrolls.
   useEffect(() => {
@@ -676,16 +693,25 @@ export const InfiniteCanvas = forwardRef(function InfiniteCanvas({
   }, [onDropFiles]);
 
   /** Follow one drag until the pointer lets go. */
-  const track = (move, end) => {
+  const drag = useRef(null);
+  const track = (move, end, cancel) => {
     const mv = (e) => move(e);
-    const up = (e) => { window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up); setBusy(null); end && end(e); };
+    const stop = () => { window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up); drag.current = null; setBusy(null); };
+    const up = (e) => { stop(); end && end(e); };
+    // A second finger turns the drag into a pinch: let go and put things back as they were.
+    drag.current = () => { stop(); cancel && cancel(); };
     window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
   };
 
-  const startPan = (e) => {
+  const startPan = (e, tap) => {
     setBusy('pan');
     const sx = e.clientX, sy = e.clientY, v0 = viewRef.current;
-    track((m) => setView({ ...v0, x: v0.x + m.clientX - sx, y: v0.y + m.clientY - sy }));
+    let far = false;
+    track((m) => {
+      if (!far && tap && Math.hypot(m.clientX - sx, m.clientY - sy) < 6) return;
+      far = true;
+      setView({ ...v0, x: v0.x + m.clientX - sx, y: v0.y + m.clientY - sy });
+    }, (u) => { if (tap && !far && u.type === 'pointerup') tap(); });
   };
 
   // Two fingers: pinch to zoom and pan together.
@@ -693,7 +719,9 @@ export const InfiniteCanvas = forwardRef(function InfiniteCanvas({
   const onPointerDownCapture = (e) => {
     if (e.pointerType !== 'touch') return;
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.current.size > 2) { e.stopPropagation(); return; }
     if (pointers.current.size === 2) {
+      if (drag.current) drag.current();
       const [a, b] = [...pointers.current.values()];
       pinch.current = { d: Math.hypot(a.x - b.x, a.y - b.y), mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2, v: viewRef.current };
       e.stopPropagation();
@@ -719,7 +747,14 @@ export const InfiniteCanvas = forwardRef(function InfiniteCanvas({
   const onBackgroundDown = (e) => {
     if (pinch.current) return;
     rootRef.current.focus({ preventScroll: true });
-    if (e.button === 1 || e.button === 2 || tool === 'hand' || spaceDown || (e.pointerType === 'touch' && tool === 'select')) { e.preventDefault(); startPan(e); return; }
+    if (e.button === 1 || e.button === 2 || tool === 'hand' || spaceDown) { e.preventDefault(); startPan(e); return; }
+    if (e.pointerType === 'touch' && tool === 'select') {
+      e.preventDefault();
+      // A finger drags the board, and a tap on empty board lets go of the selection. A tap on an app's own panel doesn't.
+      const bare = e.target === e.currentTarget || e.target === worldRef.current;
+      startPan(e, bare ? () => { if (selRef.current.length) setSelection([]); } : undefined);
+      return;
+    }
     if (e.button !== 0) return;
     if (tool === 'draw') { startInk(e); return; }
     // Marquee: everything it touches is selected (shift adds).
@@ -731,7 +766,7 @@ export const InfiniteCanvas = forwardRef(function InfiniteCanvas({
       setMarquee(box);
       const hit = itemsRef.current.filter((i) => { const b = bboxOf([i]); return b.x < box.x + box.w && b.x + b.w > box.x && b.y < box.y + box.h && b.y + b.h > box.y; }).map((i) => i.id);
       setSelection([...new Set([...base, ...hit])]);
-    }, () => setMarquee(null));
+    }, () => setMarquee(null), () => setMarquee(null));
   };
 
   const startInk = (e) => {
@@ -744,7 +779,7 @@ export const InfiniteCanvas = forwardRef(function InfiniteCanvas({
       const x = Math.min(...xs) - pad, y = Math.min(...ys) - pad, w = Math.max(...xs) - x + pad, hgt = Math.max(...ys) - y + pad;
       const item = { id: canvasId(), type: 'ink', x, y, w, h: hgt, vw: w, vh: hgt, rotation: 0, color: penColor, size: penSize, points: pts.map((p) => [p.x - x, p.y - y]) };
       commit([...itemsRef.current, item]);
-    });
+    }, () => setDraft(null));
   };
 
   const onItemDown = (e, it) => {
@@ -757,13 +792,13 @@ export const InfiniteCanvas = forwardRef(function InfiniteCanvas({
     if (e.shiftKey) { sel = sel.includes(it.id) ? sel.filter((s) => s !== it.id) : [...sel, it.id]; setSelection(sel); return; }
     if (!sel.includes(it.id)) { sel = [it.id]; setSelection(sel); }
     const before = itemsRef.current, start = screenToWorld(e.clientX, e.clientY);
-    let moved = false;
+    let moved = false, last = before;
     track((m) => {
       const p = screenToWorld(m.clientX, m.clientY), dx = p.x - start.x, dy = p.y - start.y;
       if (!moved && Math.hypot(dx, dy) * viewRef.current.z < 3) return;
       moved = true; setBusy('move');
-      emit(before.map((i) => (sel.includes(i.id) && !i.locked ? { ...i, x: i.x + dx, y: i.y + dy } : i)));
-    }, () => { if (moved) commit(itemsRef.current, before); });
+      emit(last = before.map((i) => (sel.includes(i.id) && !i.locked ? { ...i, x: i.x + dx, y: i.y + dy } : i)));
+    }, () => { if (moved) commit(last, before); }, () => { if (moved) emit(before); });
   };
 
   // Resize one item from a handle, in its own rotated frame; the opposite side stays put.
@@ -772,6 +807,7 @@ export const InfiniteCanvas = forwardRef(function InfiniteCanvas({
     const before = itemsRef.current, th = it.rotation || 0;
     const c0 = { x: it.x + it.w / 2, y: it.y + it.h / 2 }, ax = (-dx * it.w) / 2, ay = (-dy * it.h) / 2;
     const ratio = it.keepRatio || it.type === 'image';
+    let last = before;
     setBusy('resize');
     track((m) => {
       const pw = screenToWorld(m.clientX, m.clientY), p = rot(pw.x - c0.x, pw.y - c0.y, -th);
@@ -779,21 +815,22 @@ export const InfiniteCanvas = forwardRef(function InfiniteCanvas({
       if (dx && dy && (ratio !== m.shiftKey)) { const s = Math.max(w / it.w, hh / it.h); w = it.w * s; hh = it.h * s; }
       const cl = { x: dx ? ax + (dx * w) / 2 : 0, y: dy ? ay + (dy * hh) / 2 : 0 }, cw = rot(cl.x, cl.y, th);
       const cx = c0.x + cw.x, cy = c0.y + cw.y;
-      emit(before.map((i) => (i.id === it.id ? { ...i, x: cx - w / 2, y: cy - hh / 2, w, h: hh } : i)));
-    }, () => commit(itemsRef.current, before));
+      emit(last = before.map((i) => (i.id === it.id ? { ...i, x: cx - w / 2, y: cy - hh / 2, w, h: hh } : i)));
+    }, () => { if (last !== before) commit(last, before); }, () => { if (last !== before) emit(before); });
   };
 
   const onRotateDown = (e, it) => {
     e.stopPropagation(); e.preventDefault();
     const before = itemsRef.current, c = { x: it.x + it.w / 2, y: it.y + it.h / 2 };
+    let last = before;
     setBusy('rotate');
     track((m) => {
       const p = screenToWorld(m.clientX, m.clientY);
       let deg = (Math.atan2(p.y - c.y, p.x - c.x) * 180) / Math.PI + 90;
       if (m.shiftKey) deg = Math.round(deg / 15) * 15;
       deg = ((deg % 360) + 360) % 360;
-      emit(before.map((i) => (i.id === it.id ? { ...i, rotation: deg } : i)));
-    }, () => commit(itemsRef.current, before));
+      emit(last = before.map((i) => (i.id === it.id ? { ...i, rotation: deg } : i)));
+    }, () => { if (last !== before) commit(last, before); }, () => { if (last !== before) emit(before); });
   };
 
   // Several selected: scale them all from the group box's opposite corner.
@@ -801,13 +838,14 @@ export const InfiniteCanvas = forwardRef(function InfiniteCanvas({
     e.stopPropagation(); e.preventDefault();
     const before = itemsRef.current, sel = selRef.current;
     const ax = dx > 0 ? box.x : box.x + box.w, ay = dy > 0 ? box.y : box.y + box.h;
+    let last = before;
     setBusy('resize');
     track((m) => {
       const p = screenToWorld(m.clientX, m.clientY);
       let sx = dx ? Math.max(0.05, (dx * (p.x - ax)) / box.w) : 1, sy = dy ? Math.max(0.05, (dy * (p.y - ay)) / box.h) : 1;
       if (dx && dy && !m.shiftKey) { const s = Math.max(sx, sy); sx = s; sy = s; }
-      emit(before.map((i) => (sel.includes(i.id) && !i.locked ? { ...i, x: ax + (i.x - ax) * sx, y: ay + (i.y - ay) * sy, w: i.w * sx, h: i.h * sy } : i)));
-    }, () => commit(itemsRef.current, before));
+      emit(last = before.map((i) => (sel.includes(i.id) && !i.locked ? { ...i, x: ax + (i.x - ax) * sx, y: ay + (i.y - ay) * sy, w: i.w * sx, h: i.h * sy } : i)));
+    }, () => { if (last !== before) commit(last, before); }, () => { if (last !== before) emit(before); });
   };
 
   const onDragOver = (e) => { if (onDropFiles && e.dataTransfer && [...e.dataTransfer.types].includes('Files')) e.preventDefault(); };
@@ -861,7 +899,7 @@ export const InfiniteCanvas = forwardRef(function InfiniteCanvas({
 
   const tb = (label, icon, onClick, active, disabled) => h('button', {
     type: 'button', title: label, 'aria-label': label, onClick, disabled,
-    className: cn('flex h-10 w-10 items-center justify-center rounded-md text-foreground transition-colors hover:bg-accent disabled:opacity-30', active && 'bg-primary text-primary-foreground hover:bg-primary'),
+    className: cn('flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-foreground transition-colors hover:bg-accent disabled:opacity-30', active && 'bg-primary text-primary-foreground hover:bg-primary'),
   }, canvasIcon(icon));
   const sep = (k) => h('span', { key: k, className: 'mx-1 h-6 w-px bg-border' });
 
@@ -870,7 +908,7 @@ export const InfiniteCanvas = forwardRef(function InfiniteCanvas({
     style: { touchAction: 'none', cursor, ...bg },
     onPointerDownCapture, onPointerDown: onBackgroundDown, onContextMenu: (e) => e.preventDefault(), onDragOver, onDrop,
   },
-    h('div', { style: { position: 'absolute', left: 0, top: 0, transformOrigin: '0 0', transform: `translate(${view.x}px, ${view.y}px) scale(${z})` } },
+    h('div', { ref: worldRef, style: { position: 'absolute', left: 0, top: 0, transformOrigin: '0 0', transform: `translate(${view.x}px, ${view.y}px) scale(${z})` } },
       items.map((it) => h('div', {
         key: it.id,
         onPointerDown: (e) => onItemDown(e, it),
@@ -882,11 +920,11 @@ export const InfiniteCanvas = forwardRef(function InfiniteCanvas({
     marquee ? h('div', { className: 'pointer-events-none absolute rounded-[2px] border border-primary bg-primary/10', style: { left: marquee.x * z + view.x, top: marquee.y * z + view.y, width: marquee.w * z, height: marquee.h * z } }) : null,
     overlay,
     children,
-    toolbar ? h('div', { onPointerDown: (e) => e.stopPropagation(), className: 'absolute bottom-4 left-1/2 z-10 flex -translate-x-1/2 items-center gap-0.5 rounded-xl border border-border bg-card/95 p-1 shadow-lg backdrop-blur' },
+    toolbar ? h('div', { onPointerDown: (e) => e.stopPropagation(), className: 'absolute bottom-4 left-1/2 z-10 flex w-max -translate-x-1/2 items-center gap-0.5 rounded-xl border border-border bg-card/95 p-1 shadow-lg backdrop-blur' },
       tb('Select (V)', ICON.select, () => setTool('select'), tool === 'select'),
       tb('Pan (H, or hold space)', ICON.hand, () => setTool('hand'), tool === 'hand'),
       tb('Draw (P)', ICON.draw, () => setTool('draw'), tool === 'draw'),
-      tool === 'draw' && !penColorProp ? h('span', { className: 'flex items-center gap-1 px-1' }, PEN_COLORS.map((c) => h('button', {
+      tool === 'draw' && !penColorProp ? h('span', { className: cn('flex items-center', narrow ? 'absolute bottom-full left-1/2 mb-2 -translate-x-1/2 gap-2 rounded-xl border border-border bg-card/95 p-2 shadow-lg backdrop-blur' : 'gap-1 px-1') }, PEN_COLORS.map((c) => h('button', {
         key: c, type: 'button', 'aria-label': `Ink ${c}`, onClick: () => setPenInner(c),
         className: cn('h-6 w-6 rounded-full border border-border', penColor === c && 'ring-2 ring-primary ring-offset-1 ring-offset-card'), style: { background: c },
       }))) : null,
@@ -894,9 +932,10 @@ export const InfiniteCanvas = forwardRef(function InfiniteCanvas({
       tb('Undo (⌘Z)', ICON.undo, undo, false, !past.current.length),
       tb('Redo (⇧⌘Z)', ICON.redo, redo, false, !future.current.length),
       sep('s2'),
-      tb('Zoom out', ICON.minus, () => zoomBy(0.8)),
-      h('button', { type: 'button', title: 'Reset to 100%', onClick: () => zoomBy(1 / viewRef.current.z), className: 'h-10 min-w-[3.5rem] rounded-md px-1 text-xs tabular-nums text-muted-foreground hover:bg-accent' }, `${Math.round(z * 100)}%`),
-      tb('Zoom in', ICON.plus, () => zoomBy(1.25)),
+      // On a phone, fingers do the zooming.
+      narrow ? null : tb('Zoom out', ICON.minus, () => zoomBy(0.8)),
+      narrow ? null : h('button', { type: 'button', title: 'Reset to 100%', onClick: () => zoomBy(1 / viewRef.current.z), className: 'h-10 min-w-[3.5rem] rounded-md px-1 text-xs tabular-nums text-muted-foreground hover:bg-accent' }, `${Math.round(z * 100)}%`),
+      narrow ? null : tb('Zoom in', ICON.plus, () => zoomBy(1.25)),
       tb('Fit everything (⇧1)', ICON.fit, () => fit())) : null);
 });
 

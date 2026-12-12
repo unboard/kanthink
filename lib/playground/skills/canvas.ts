@@ -46,7 +46,7 @@ export const CANVAS_PROMPT = `CANVAS SKILL — this app is a canvas. Build it on
     </InfiniteCanvas>
   </div>
 
-What it already does (don't rebuild, don't block): wheel/trackpad pans, pinch or ⌘+wheel zooms at the pointer, two-finger pinch on touch, space-drag / middle-drag / Hand tool pans; click, shift-click and marquee select; drag to move; 8 resize handles plus a rotate handle on one item (shift snaps rotation, images keep their ratio), corner handles scale a multi-selection; Delete, ⌘D duplicate, ⌘Z / ⇧⌘Z, ⌘A, arrows nudge (shift ×10), ] and [ for layer order, V/H/P tools, ⌘0 and ⇧1; a floating toolbar (select, pan, draw with ink colors, undo, redo, zoom, fit); a dot grid that moves with the view.
+What it already does (don't rebuild, don't block): wheel/trackpad pans, pinch or ⌘+wheel zooms at the pointer, two-finger pinch on touch, a tap on empty board deselects, space-drag / middle-drag / Hand tool pans; click, shift-click and marquee select; drag to move; 8 resize handles plus a rotate handle on one item (shift snaps rotation, images keep their ratio), corner handles scale a multi-selection; Delete, ⌘D duplicate, ⌘Z / ⇧⌘Z, ⌘A, arrows nudge (shift ×10), ] and [ for layer order, V/H/P tools, ⌘0 and ⇧1; a floating toolbar (select, pan, draw with ink colors, undo, redo, zoom, fit; on a phone it drops the zoom buttons so it fits); a dot grid that moves with the view.
 Ref API: canvas.current.add(items) · zoomToFit() · centerOn(id) · center() (world point at the middle of the view) · screenToWorld(x, y) · getView() · select(ids) · undo() · redo().
 
 How a polished canvas app feels:
