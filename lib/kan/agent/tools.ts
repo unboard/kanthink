@@ -457,7 +457,7 @@ const makeVideoTool: AgentTool = {
   kind: 'write',
   running: (i) => `Making the video ${quote(String(i.title ?? ''))} with Gemini Omni`,
   async run(input, ctx) {
-    const [{ resolveProviderKeys }, { generateVideo, VIDEO_MODEL_LABEL }, { uploadVideoToCloudinary }] = await Promise.all([
+    const [{ resolveProviderKeys }, { generateVideo, VIDEO_MODEL_LABEL, videoCostUsd }, { uploadVideoToCloudinary }] = await Promise.all([
       import('@/lib/ai/keys'), import('@/lib/ai/videoGeneration'), import('@/lib/cloudinary'),
     ])
     const { keys } = await resolveProviderKeys(ctx.userId)
@@ -467,9 +467,11 @@ const makeVideoTool: AgentTool = {
     try {
       const v = await generateVideo(keys.google.apiKey, { prompt: String(input.prompt), seconds, aspect: input.aspect === '9:16' ? '9:16' : '16:9' }, AbortSignal.timeout(240_000))
       const up = await uploadVideoToCloudinary(v.data, `kanthink/videos/${ctx.userId}`)
+      const cost = videoCostUsd(v.model, v.videoTokens)
+      const price = cost < 1 ? `${Math.round(cost * 100)}¢` : `$${cost.toFixed(2)}`
       return {
-        content: `Made "${title}" (${Math.round(seconds)}s, ${VIDEO_MODEL_LABEL}). It plays right under your reply; its link: ${up.url}`,
-        label: `Made the video ${quote(title)}`,
+        content: `Made "${title}" (${Math.round(seconds)}s, ${VIDEO_MODEL_LABEL}, cost ${price}). It plays right under your reply; its link: ${up.url}. Mention the cost in a few words. For more, or to have GPT-6.3 Astra build one as animation (cheaper, about 17¢), point them to the Theater at /theater.`,
+        label: `Made the video ${quote(title)} · ${price}`,
         href: up.url,
       }
     } catch (err) {

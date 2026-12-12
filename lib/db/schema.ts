@@ -2388,6 +2388,12 @@ export const theaterVideos = sqliteTable('theater_videos', {
   writer: text('writer'),
   /** Label of the video model that filmed it. */
   filmer: text('filmer'),
+  /** 'film' (a video model made it) or 'build' (a model wrote it as animation code, recorded in the browser). */
+  kind: text('kind'),
+  /** For 'build': the animation's code, so it can be revised. */
+  code: text('code'),
+  /** What making it cost, in dollars, from the models' own token counts. */
+  costUsd: real('cost_usd'),
   url: text('url').notNull(),
   seconds: integer('seconds').notNull(),
   aspect: text('aspect').notNull(),

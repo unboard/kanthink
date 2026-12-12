@@ -40,6 +40,7 @@ export function createOpenAIProvider(apiKey: string, model?: string): LLMProvide
       const response = await client.chat.completions.create({
         model: modelId,
         max_completion_tokens: options?.maxTokens || 4096,
+        ...(options?.reasoningEffort ? { reasoning_effort: options.reasoningEffort } : {}),
         messages: messages.map((m) => ({
           role: m.role,
           content: toOpenAIContent(m.content),

@@ -35,6 +35,13 @@ export const PRODUCT_UPDATE_KIND_LABELS: Record<ProductUpdateKind, string> = {
 
 export const PRODUCT_UPDATES: ProductUpdate[] = [
   {
+    id: 'theater-build-and-costs',
+    date: '2026-12-11',
+    kind: 'capability',
+    title: 'The Theater shows what videos cost, and Astra can build them',
+    body: 'Pick which model writes and which films, see the price before you make a video and what it cost after, with a monthly total. "Build it" has GPT-6.3 Astra make the video as animation code your browser records: about 17\u00a2 vs about 70\u00a2 for 10s of Omni footage.',
+  },
+  {
     id: 'the-theater',
     date: '2026-12-11',
     kind: 'capability',

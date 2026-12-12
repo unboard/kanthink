@@ -31,6 +31,11 @@ export interface LLMResponse {
 
 export interface LLMCompleteOptions {
   maxTokens?: number;
+  /**
+   * How hard a reasoning model thinks. OpenAI only (others ignore it). Reasoning is
+   * billed as output, so on long code it's most of the cost.
+   */
+  reasoningEffort?: 'low' | 'medium' | 'high';
 }
 
 export interface LLMProvider {
