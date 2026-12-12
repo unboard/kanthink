@@ -2386,6 +2386,8 @@ export const theaterVideos = sqliteTable('theater_videos', {
   script: text('script').notNull(),
   /** Label of the model that wrote the shot. */
   writer: text('writer'),
+  /** Label of the video model that filmed it. */
+  filmer: text('filmer'),
   url: text('url').notNull(),
   seconds: integer('seconds').notNull(),
   aspect: text('aspect').notNull(),

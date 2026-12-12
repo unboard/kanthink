@@ -7,12 +7,15 @@ import { theaterVideos } from '@/lib/db/schema'
 import { ensureSchema } from '@/lib/db/ensure-schema'
 import { getLLMClientForUser } from '@/lib/ai/llm'
 import { resolveProviderKeys } from '@/lib/ai/keys'
-import { generateVideo, VIDEO_MODEL_LABEL } from '@/lib/ai/videoGeneration'
+import { generateVideo, VIDEO_MODELS } from '@/lib/ai/videoGeneration'
+import { MODEL_CATALOG, type ModelProvider } from '@/lib/ai/modelCatalog'
 import { uploadVideoToCloudinary } from '@/lib/cloudinary'
 
 /**
- * The Theater: GPT-6.3 Astra writes the shot, Gemini Omni films it.
- * Astra can't make video itself, so the split is the honest version of "make it with Astra".
+ * The Theater: one model writes the shot, a video model films it. Both are theirs to pick:
+ * any chat model in the catalog writes (or none, and their words are filmed as they are),
+ * and any Gemini Omni model films. Only Omni makes video on the keys we take — the GPT
+ * models can't — so writing is the role a text model can play.
  *
  *   GET                      → their videos, newest first
  *   POST {step:'write'}      → the shot Astra writes from their idea
@@ -22,9 +25,17 @@ import { uploadVideoToCloudinary } from '@/lib/cloudinary'
 
 export const maxDuration = 300
 
-const WRITER = { provider: 'openai' as const, model: 'gpt-6.3-astra', label: 'GPT-6.3 Astra' }
+const DEFAULT_WRITER = 'openai:gpt-6.3-astra'
+const WRITERS = MODEL_CATALOG.flatMap((g) => g.models.map((m) => ({ id: `${g.provider}:${m.model}`, provider: g.provider as ModelProvider, model: m.model, label: m.label, group: g.label })))
 
-const WRITE_PROMPT = (idea: string, seconds: number, aspect: string) => `You write the prompt a text-to-video model (Gemini Omni) films from. It makes one ${seconds}-second clip, ${aspect === '9:16' ? 'tall for a phone (9:16)' : 'wide (16:9)'}, with sound.
+function writerFor(id: unknown) {
+  return WRITERS.find((w) => w.id === id) ?? WRITERS.find((w) => w.id === DEFAULT_WRITER)!
+}
+function filmerFor(id: unknown) {
+  return VIDEO_MODELS.find((m) => m.id === id) ?? VIDEO_MODELS[0]
+}
+
+const WRITE_PROMPT = (idea: string, seconds: number, aspect: string) => `You write the prompt a text-to-video model (Google's Gemini Omni) films from. It makes one ${seconds}-second clip, ${aspect === '9:16' ? 'tall for a phone (9:16)' : 'wide (16:9)'}, with sound.
 
 What they want:
 ${idea}
@@ -55,13 +66,23 @@ export async function GET() {
   if (!userId) return NextResponse.json({ error: 'Sign in' }, { status: 401 })
   await ensureSchema()
   const videos = await db.select().from(theaterVideos).where(eq(theaterVideos.ownerId, userId)).orderBy(desc(theaterVideos.createdAt)).limit(60)
-  return NextResponse.json({ videos, writer: WRITER.label, filmer: VIDEO_MODEL_LABEL })
+  const { keys } = await resolveProviderKeys(userId)
+  return NextResponse.json({
+    videos,
+    writers: WRITERS.map((w) => ({ id: w.id, label: w.label, group: w.group, ready: Boolean(keys[w.provider]) })),
+    filmers: VIDEO_MODELS.map((m) => ({ id: m.id, label: m.label, ready: Boolean(keys.google) })),
+    defaults: { writer: DEFAULT_WRITER, filmer: VIDEO_MODELS[0].id },
+  })
 }
 
 export async function POST(req: NextRequest) {
   const userId = await owner()
   if (!userId) return NextResponse.json({ error: 'Sign in' }, { status: 401 })
-  const body = await req.json().catch(() => ({})) as { step?: string; idea?: string; script?: string; seconds?: number; aspect?: string }
+  const body = await req.json().catch(() => ({})) as { step?: string; idea?: string; script?: string; seconds?: number; aspect?: string; writer?: string; filmer?: string }
+  // 'none': nobody writes; their words go to the camera as they are.
+  const noWriter = body.writer === 'none'
+  const WRITER = writerFor(body.writer)
+  const FILMER = filmerFor(body.filmer)
   const idea = String(body.idea ?? '').trim().slice(0, 4000)
   const seconds = Math.min(15, Math.max(3, Math.round(Number(body.seconds) || 10)))
   const aspect = body.aspect === '9:16' ? '9:16' : '16:9'
@@ -69,7 +90,8 @@ export async function POST(req: NextRequest) {
 
   if (body.step === 'write') {
     if (!idea) return NextResponse.json({ error: 'Say what the video is about.' }, { status: 400 })
-    if (!keys.openai) return NextResponse.json({ error: `${WRITER.label} needs an OpenAI key. Add one in Settings.` }, { status: 400 })
+    if (noWriter) return NextResponse.json({ error: 'No writer is picked.' }, { status: 400 })
+    if (!keys[WRITER.provider]) return NextResponse.json({ error: `${WRITER.label} needs a ${WRITER.group} key. Add one in Settings.` }, { status: 400 })
     const { client, error } = await getLLMClientForUser(userId, { provider: WRITER.provider, model: WRITER.model })
     if (!client) return NextResponse.json({ error: error ?? `Couldn't reach ${WRITER.label}.` }, { status: 502 })
     try {
@@ -85,9 +107,9 @@ export async function POST(req: NextRequest) {
   if (body.step === 'film') {
     const script = String(body.script ?? '').trim().slice(0, 6000)
     if (!script) return NextResponse.json({ error: 'There’s no shot to film yet.' }, { status: 400 })
-    if (!keys.google) return NextResponse.json({ error: `${VIDEO_MODEL_LABEL} needs a Gemini key. Add one in Settings.` }, { status: 400 })
+    if (!keys.google) return NextResponse.json({ error: `${FILMER.label} needs a Gemini key. Add one in Settings.` }, { status: 400 })
     const deadline = Date.now() + 285_000
-    const film = (prompt: string) => generateVideo(keys.google!.apiKey, { prompt, seconds, aspect }, AbortSignal.timeout(Math.max(20_000, deadline - Date.now())))
+    const film = (prompt: string) => generateVideo(keys.google!.apiKey, { prompt, seconds, aspect, model: FILMER.id }, AbortSignal.timeout(Math.max(20_000, deadline - Date.now())))
     try {
       let shot = script
       let v
@@ -96,7 +118,7 @@ export async function POST(req: NextRequest) {
       } catch (err) {
         // Omni's filter is jumpy: a long shot can be refused when each of its parts passes.
         // Astra rewrites it once, plainer, and it's filmed again.
-        if (!/prohibited|blocked|safety|policy/i.test(err instanceof Error ? err.message : '') || !keys.openai) throw err
+        if (!/prohibited|blocked|safety|policy/i.test(err instanceof Error ? err.message : '') || noWriter || !keys[WRITER.provider]) throw err
         const { client } = await getLLMClientForUser(userId, { provider: WRITER.provider, model: WRITER.model })
         if (!client) throw err
         const r = await client.complete([{ role: 'user', content: REWRITE_PROMPT(shot) }], { maxTokens: 1500 })
@@ -105,11 +127,11 @@ export async function POST(req: NextRequest) {
       }
       const { url } = await uploadVideoToCloudinary(v.data, `kanthink/videos/${userId}`)
       await ensureSchema()
-      const row = { id: nanoid(), ownerId: userId, idea: idea || shot.slice(0, 200), script: shot, writer: WRITER.label, url, seconds, aspect, createdAt: new Date() }
+      const row = { id: nanoid(), ownerId: userId, idea: idea || shot.slice(0, 200), script: shot, writer: noWriter ? null : WRITER.label, filmer: FILMER.label, url, seconds, aspect, createdAt: new Date() }
       await db.insert(theaterVideos).values(row)
       return NextResponse.json({ video: row })
     } catch (err) {
-      return NextResponse.json({ error: `${VIDEO_MODEL_LABEL} couldn't film it: ${err instanceof Error ? err.message : 'unknown error'}` }, { status: 502 })
+      return NextResponse.json({ error: `${FILMER.label} couldn't film it: ${err instanceof Error ? err.message : 'unknown error'}` }, { status: 502 })
     }
   }
 

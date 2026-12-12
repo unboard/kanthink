@@ -13,6 +13,12 @@
 
 export const VIDEO_MODEL = 'gemini-omni-1.2-flash'
 export const VIDEO_MODEL_LABEL = 'Gemini Omni 1.2 Flash'
+/** Every video model the Gemini API offers (what a key lists). Newest first. */
+export const VIDEO_MODELS = [
+  { id: 'gemini-omni-1.2-flash', label: 'Gemini Omni 1.2 Flash' },
+  { id: 'gemini-omni-1.1-flash', label: 'Gemini Omni 1.1 Flash' },
+  { id: 'gemini-omni-flash-preview', label: 'Gemini Omni Flash (preview)' },
+] as const
 const ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/interactions'
 const API_REVISION = '2026-05-20'
 
@@ -22,6 +28,8 @@ export interface VideoRequest {
   seconds?: number
   aspect?: '16:9' | '9:16'
   resolution?: '360p' | '720p' | '1080p'
+  /** One of VIDEO_MODELS; Omni 1.2 Flash when left out. */
+  model?: string
 }
 
 export async function generateVideo(apiKey: string, req: VideoRequest, signal?: AbortSignal): Promise<{ data: Buffer; mime: string }> {
@@ -30,7 +38,7 @@ export async function generateVideo(apiKey: string, req: VideoRequest, signal?: 
     method: 'POST',
     headers: { 'x-goog-api-key': apiKey, 'Content-Type': 'application/json', 'Api-Revision': API_REVISION },
     body: JSON.stringify({
-      model: VIDEO_MODEL,
+      model: VIDEO_MODELS.some((m) => m.id === req.model) ? req.model : VIDEO_MODEL,
       input: req.prompt.slice(0, 6000),
       response_format: { type: 'video', duration: `${seconds}s`, aspect_ratio: req.aspect ?? '16:9', resolution: req.resolution ?? '720p' },
       // Google's advice for one-off generation: synchronous, nothing stored service-side.
