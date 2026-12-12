@@ -4,7 +4,7 @@ import { fetchOwnImage } from '@/lib/print/server/images'
 import { Nb3Error } from '@/lib/print/server/nb3'
 import type { Format } from '../formats'
 import { safeHex } from '../render'
-import { FACT_BLANKS, type Box, type El, type Facts, type Piece, type Plan, type Side } from '../types'
+import { FACT_BLANKS, type Box, type El, type Facts, type Piece, type Plan, type Side, type WordsEl } from '../types'
 import { A, B, DESIGNER, E, N, O, S, ask, str, type Ctx, type Part } from './ask'
 
 /**
@@ -209,6 +209,26 @@ export const MOVES = [
   'Stacked bands: the canvas is built from two or three full-width blocks of color at very different heights, with an ingredient crossing from one into the next.',
 ]
 
+/** The facts they've given, or null when they haven't given any yet. */
+const known = (f: Facts): (keyof Facts)[] | null => {
+  const got = (['name', 'phone', 'web'] as (keyof Facts)[]).filter((k) => f[k].trim())
+  return got.length ? got : null
+}
+
+/** Words without the facts this business doesn't have. Null when nothing else was said. */
+export function withoutBlanks(el: WordsEl, facts: Facts): WordsEl | null {
+  const got = known(facts)
+  if (!got) return el
+  const gone = (['name', 'phone', 'web'] as (keyof Facts)[]).filter((k) => !got.includes(k))
+  if (!gone.some((k) => el.text.includes(`{${k}}`))) return el
+  const text = el.text
+    .split('\n')
+    .map((line) => (gone.some((k) => line.includes(`{${k}}`)) ? line.split(/\s*[·•|]\s*|\s+(?:or|–|—)\s+/).filter((part) => !gone.some((k) => part.includes(`{${k}}`))).join(' · ') : line))
+    .filter((line) => line.trim())
+    .join('\n')
+  return text ? { ...el, text } : null
+}
+
 export interface BakeArgs {
   /** Which of MOVES to build on. */
   move?: number
@@ -241,6 +261,11 @@ export async function bake(ctx: Ctx, a: BakeArgs): Promise<{ idea: string; sides
     )
     .join('\n')
   const fact = (k: keyof Facts) => a.facts[k].trim() || FACT_BLANKS[k]
+  // Once they've said who they are, a blank is something they don't have. Nothing stands in for it.
+  const real = known(a.facts)
+  const has = real ?? (['name', 'phone', 'web'] as (keyof Facts)[])
+  const tokens = has.map((k) => `{${k}}`).join(', ')
+  const logo = pieces.findIndex((p) => p.role === 'logo') + 1
 
   const parts: Part[] = await contactSheet(pieces)
   parts.push({
@@ -259,7 +284,7 @@ Type: display = ${plan.fonts.display} (${plan.fonts.displayWeight}); text = ${pl
 
 WORDS to pick from (or write better ones for this piece, using only facts the client gave):
 ${plan.words.map((w) => `- ${w}`).join('\n')}
-Write {name}, {phone} and {web} as those exact tokens; they fill in as "${fact('name')}", "${fact('phone')}", "${fact('web')}". Never invent an offer, price, date, address or claim.
+Write ${tokens} as ${has.length > 1 ? 'those exact tokens' : 'that exact token'}; filled in as ${has.map((k) => `"${fact(k)}"`).join(', ')}.${real && real.length < 3 ? ' Those are all they have: leave out anything else.' : ''} Never invent an offer, price, date, address or claim.
 
 INGREDIENTS:
 ${list}
@@ -273,14 +298,14 @@ HOW ELEMENTS WORK
 WHAT GOOD LOOKS LIKE
 - Start from one idea that suits where this piece is seen. Say it in "idea".${a.move != null && !a.current ? `\n- THE MOVE for this one: ${MOVES[a.move % MOVES.length]} If it truly can't work at this size, bend it rather than falling back on words left, picture right.` : ''}${lead ? `\n- THE LEAD for this one: "${lead.name}" (number ${leadNo}). The obvious product shot already stars on another piece of this campaign, so it may only play a small part here. Swap the lead only if it truly can't carry this idea, and then for another ingredient few would think of.` : ''}
 - The cloud is there to be used. Where there's room, let one to three smaller ingredients (a pattern, an accent, a second object) support the lead. On tiny formats, the lead alone.
-- Only {name}, {phone} and {web} stand in for contact details. No email address unless the client gave one.
+- Only ${tokens} stand in for contact details. No email address unless the client gave one.
 - One thing dominates: either a picture or the headline takes over half the canvas. Crop it. Let it run off an edge. Let the picture and the headline overlap or interlock where the words stay readable.
 - Big jumps in scale: the headline at least four times the size of the smallest text.
 - Color does work: a full flat field of a strong palette color beats a pale background with things floating on it.
 - Few elements, aligned to each other on purpose. Share edges. Keep generous empty space in one place, not a little everywhere.
 - Words sit on calm areas with strong contrast. Never put words over a busy picture without a panel behind them. Never put a dark picture on a dark field or a light one on a light field.
 - Don't scatter small pieces around as decoration. Don't line pieces up in a row like icons. Don't center everything.
-- The business name and one way to reach them are always there, quiet and easy to find, except where the format says otherwise.${f.sides.length > 1 ? '\n- The sides belong together but are not the same layout: change the dominant picture, the field color, or both.' : ''}${
+- ${logo ? `Their logo is number ${logo}. It signs every piece in place of typing {name}: whole, level, never cropped, on a calm area it stands out from, about a fifth to a third of the width. If it would disappear there, put a plain panel behind it; only a one-color logo may be tinted, to the lightest or darkest color.` : 'The business name is always there.'} So is one way to reach them if they have one. Both quiet and easy to find, except where the format says otherwise.${f.sides.length > 1 ? '\n- The sides belong together but are not the same layout: change the dominant picture, the field color, or both.' : ''}${
       a.others?.length ? `\n\nOther pieces in this campaign already use these ideas. Go somewhere else, with a different dominant ingredient and layout: ${a.others.join('; ')}.` : ''
     }`,
   })
@@ -304,7 +329,7 @@ WHAT GOOD LOOKS LIKE
     return {
       label: s.label,
       bg: readColor(r?.bg, plan) || light,
-      els: (r?.els ?? []).slice(0, 40).map((e) => readEl(e, pieces, plan)).filter((e): e is El => !!e),
+      els: (r?.els ?? []).slice(0, 40).map((e) => readEl(e, pieces, plan)).map((e) => (e?.t === 'words' ? withoutBlanks(e, a.facts) : e)).filter((e): e is El => !!e),
     }
   })
   if (sides.some((s) => !s.els.length)) throw new Nb3Error('That one didn’t come together. Bake it again.')

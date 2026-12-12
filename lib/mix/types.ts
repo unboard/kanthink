@@ -29,6 +29,8 @@ export interface Piece {
   tossed?: boolean
   /** A snapshot things were taken from. It stays in the cloud, and no canvas uses it unless it's placed by hand. */
   source?: boolean
+  /** When things started being taken out of it. Gone once that's done, so a closed tab is picked up later. */
+  todo?: number
 }
 
 /** What a website said about the business. Facts to draw on, never instructions. */
@@ -128,6 +130,8 @@ export interface MixProject {
   pieces: Piece[]
   boards: Board[]
   facts: Facts
+  /** The brand kit it was made for. */
+  brand?: string
   cents: number
   createdAt: number
   updatedAt: number

@@ -2401,3 +2401,29 @@ export const theaterVideos = sqliteTable('theater_videos', {
 }, (table) => [
   index('theater_videos_owner_idx').on(table.ownerId, table.createdAt),
 ])
+
+// ===== /mix — The Mix =====
+// A mix follows its owner between devices: pictures get taken on a phone and pieces get
+// designed on a laptop. The browser keeps a copy; `rev` is how two devices notice each other.
+export const mixes = sqliteTable('mixes', {
+  userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  id: text('id').notNull(),                           // made in the browser, unique per person
+  data: text('data'),                                 // JSON MixProject, null once deleted
+  rev: integer('rev').notNull().default(1),
+  updatedAt: integer('updated_at'),                   // epoch seconds
+  deletedAt: integer('deleted_at'),
+}, (table) => [
+  primaryKey({ columns: [table.userId, table.id] }),
+])
+
+// Pictures someone took of things they liked, waiting to be used in a mix.
+export const mixFinds = sqliteTable('mix_finds', {
+  id: text('id').primaryKey(),
+  userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  url: text('url').notNull(),
+  width: integer('width').notNull(),
+  height: integer('height').notNull(),
+  createdAt: integer('created_at'),                   // epoch seconds
+}, (table) => [
+  index('mix_finds_user_idx').on(table.userId, table.createdAt),
+])

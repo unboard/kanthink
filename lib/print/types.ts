@@ -108,6 +108,10 @@ export interface BrandKit {
   inspiration: BrandImage[]
   /** Tone and audience, in their words. */
   voice?: string
+  /** What their website says about them, copied when it was read. */
+  about?: string
+  /** Fonts their website uses. */
+  fonts?: string[]
 }
 
 export interface PrintBrand {

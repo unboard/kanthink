@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server'
 import { formatOf } from '@/lib/mix/formats'
 import { bake } from '@/lib/mix/server/bake'
-import { lift, readSite } from '@/lib/mix/server/harvest'
+import { rememberBrand } from '@/lib/mix/server/brand'
+import { cleanLogo, lift, readSite } from '@/lib/mix/server/harvest'
 import { addPieces, makeCutouts, makeGraphics, makeScenes } from '@/lib/mix/server/ingredients'
 import { makePlan } from '@/lib/mix/server/plan'
 import type { Facts, Piece, Plan, Side, Site } from '@/lib/mix/types'
@@ -13,7 +14,8 @@ import { printUser } from '@/lib/print/server/store'
 /**
  * POST { op, ... } — The Mix (/mix).
  *
- *   site     { url }                                          → { site, images }   read a website
+ *   site     { url }                                          → { site, images, brand }   read a website, and remember it as a brand kit
+ *   logo     { url }                                          → { image }   a logo made sharp, off its white box
  *   plan     { prompt?, images?, wanted?, site? }             → { plan, attached }  needs one of the three
  *   lift     { plan, images, borrow? }                        → { pictures, pieces, style, colors }   take things out of photos
  *   cutouts  { plan, from: 0|16, refs? }                      → { pieces }   sixteen cutouts
@@ -53,7 +55,7 @@ const texts = (v: unknown, n: number, max: number) => (Array.isArray(v) ? v.map(
 function readSiteNotes(v: unknown): Site | undefined {
   const s = v as Partial<Site> | null | undefined
   if (!s || typeof s !== 'object') return undefined
-  return { name: text(s.name, 60), phone: text(s.phone, 30), web: text(s.web, 60), about: text(s.about, 300), text: text(s.text, 3000), colors: texts(s.colors, 5, 7), fonts: texts(s.fonts, 3, 40) }
+  return { name: text(s.name, 60), phone: text(s.phone, 30), web: text(s.web, 60), about: text(s.about, 300), text: text(s.text, 4000), colors: texts(s.colors, 5, 7), fonts: texts(s.fonts, 3, 40) }
 }
 
 function readSides(v: unknown): Side[] | undefined {
@@ -94,7 +96,13 @@ export async function POST(request: Request) {
       case 'site': {
         const url = text(body.url, 500)
         if (!url) return bad()
-        result = await readSite(ctx, url)
+        const read = await readSite(ctx, url)
+        result = { ...read, brand: await rememberBrand(userId, read.site, read.images).catch((e) => (console.error('[mix] brand', e), null)) }
+        break
+      }
+      case 'logo': {
+        if (!own(body.url)) return bad()
+        result = await cleanLogo(ctx, body.url)
         break
       }
       case 'lift': {

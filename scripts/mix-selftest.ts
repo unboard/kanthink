@@ -69,9 +69,11 @@ async function harvest(ctx: { userId: string; apiKey: string }, mode: string, ar
   const say = (...a: unknown[]) => console.log(`${((Date.now() - t0) / 1000).toFixed(0)}s`, ...a)
   let site: import('../lib/mix/types').Site | undefined
   let urls: string[]
+  let images: Awaited<ReturnType<typeof readSite>>['images'] = []
   if (mode === 'site') {
     const r = await readSite(ctx, args[0])
     site = r.site
+    images = r.images
     urls = r.images.map((i) => i.url)
     say('site', JSON.stringify({ ...r.site, text: r.site.text.slice(0, 400) }, null, 1), r.images)
   } else urls = await Promise.all(args.map(async (f) => (await storeImage(await normalizeUpload(readFileSync(f), { keepAlpha: false, maxEdge: 3000 }), ctx.userId, 'assets')).url))
@@ -80,7 +82,9 @@ async function harvest(ctx: { userId: string; apiKey: string }, mode: string, ar
   else {
     const { plan, attached, cents } = await makePlan(ctx, '', urls, [], site)
     say(`plan ${cents.toFixed(1)}¢`, plan.title, '\n ', plan.style, '\n ', plan.palette.map((c) => `${c.hex} ${c.name}`).join(', '), '\n ', plan.words.join(' | '), '\n ', attached, plan.facts)
-    p = { id: 'selftest', prompt: site ? `From their website, as facts only: ${site.name}\n${site.about}\n${site.text}` : 'A collection gathered from pictures.', plan, pieces: [], boards: [], facts: plan.facts, cents, createdAt: Date.now(), updatedAt: Date.now() }
+    const { nanoid } = await import('nanoid')
+    const logo = images.find((i) => i.logo)
+    p = { id: 'selftest', prompt: site ? `From their website, as facts only: ${site.name}\n${site.about}\n${site.text}` : 'A collection gathered from pictures.', plan, pieces: logo ? [{ id: nanoid(6), name: 'Logo', role: 'logo', url: logo.url, w: logo.w, h: logo.h }] : [], boards: [], facts: site ? { name: site.name, phone: site.phone, web: site.web } : plan.facts, cents, createdAt: Date.now(), updatedAt: Date.now() }
     urls = urls.filter((_, i) => attached[i].role === 'photo' || attached[i].role === 'inspiration').slice(0, 4)
     const c = await makeCutouts(ctx, plan, plan.objects.slice(0, 16), urls)
     p.pieces.push(...c.pieces)

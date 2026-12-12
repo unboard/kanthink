@@ -141,7 +141,7 @@ function ldAddress(v: unknown): string | undefined {
   return parts.length ? parts.join(', ') : undefined
 }
 
-function parsePage(html: string, base: string): CrawlResult & { contactUrl?: string } {
+function parsePage(html: string, base: string): CrawlResult & { contactUrl?: string; pages: string[] } {
   const $ = cheerio.load(html)
   const abs = (href: string | undefined) => {
     if (!href) return undefined
@@ -204,6 +204,17 @@ function parsePage(html: string, base: string): CrawlResult & { contactUrl?: str
     addImage(abs(best ?? $el.attr('src') ?? $el.attr('data-src')))
   })
 
+  $('[style*="background"]').each((_, el) => {
+    addImage(abs(($(el).attr('style') ?? '').match(/url\(["']?([^"')]+)/)?.[1]))
+  })
+  // Pages drawn by script keep their pictures in data. Their addresses are still in there.
+  if (images.length < 4) {
+    for (const m of html.replace(/\\u002F|\\\//gi, '/').matchAll(/https?:\/\/[^\s"'\\<>()]+?\.(?:jpe?g|png|webp)(?:\?[^\s"'\\<>()]*)?/gi)) {
+      if (images.length >= 10) break
+      addImage(m[0].replace(/&amp;/g, '&'))
+    }
+  }
+
   const colors: string[] = []
   const theme = normalizeHex($('meta[name="theme-color"]').attr('content') ?? '')
   if (theme) colors.push(theme)
@@ -247,8 +258,22 @@ function parsePage(html: string, base: string): CrawlResult & { contactUrl?: str
     .map((el) => $(el).attr('href'))
     .find((h) => !!h && /contact|location|visit|about/i.test(h))
 
+  // The pages a shop says the most on.
+  const here = new URL(base)
+  const pages = [
+    ...new Set(
+      $('a[href]')
+        .toArray()
+        .map((el) => ({ href: abs($(el).attr('href')), label: `${$(el).text()} ${$(el).attr('href')}` }))
+        .filter((l) => l.href && /about|story|menu|service|product|shop|collection|gallery|portfolio|work/i.test(l.label))
+        .map((l) => l.href!.split('#')[0])
+        .filter((h) => h !== base && new URL(h).host === here.host && !/\.(pdf|jpe?g|png|zip)$/i.test(h) && !/login|account|cart|privacy|terms/i.test(h)),
+    ),
+  ].slice(0, 3)
+
   return {
     url: base,
+    pages,
     name: name?.slice(0, 120),
     description: ($('meta[name="description"]').attr('content') ?? $('meta[property="og:description"]').attr('content'))?.trim().slice(0, 300),
     logos: logos.slice(0, 6),
@@ -263,7 +288,8 @@ function parsePage(html: string, base: string): CrawlResult & { contactUrl?: str
   }
 }
 
-export async function crawlSite(input: string): Promise<CrawlResult> {
+/** `deep` also reads a few more of its pages, for the words and pictures a front page leaves out. */
+export async function crawlSite(input: string, deep = false): Promise<CrawlResult> {
   const url = normalizeSiteUrl(input)
   if (!url) throw new Error('That doesn’t look like a website address.')
   const page = await safeFetch(url, { maxBytes: 3 * 1024 * 1024, accept: 'text/html,application/xhtml+xml' })
@@ -283,6 +309,22 @@ export async function crawlSite(input: string): Promise<CrawlResult> {
     }
   }
 
+  if (deep) {
+    const more = await Promise.allSettled(
+      found.pages.map(async (p) => {
+        const r = await safeFetch(p, { maxBytes: 3 * 1024 * 1024, accept: 'text/html', timeoutMs: 7000 })
+        return parsePage(r.body.toString('utf8'), r.finalUrl)
+      }),
+    )
+    for (const m of more) {
+      if (m.status !== 'fulfilled') continue
+      found.phone ??= m.value.phone
+      found.address ??= m.value.address
+      found.text = [found.text, m.value.text?.slice(0, 1500)].filter(Boolean).join('\n')
+      found.images = [...new Set([...found.images, ...m.value.images.slice(0, 5)])].slice(0, 18)
+    }
+  }
+
   // The logo's own colors beat whatever the stylesheet happens to repeat most.
   for (const logo of found.logos.slice(0, 2)) {
     try {
@@ -296,7 +338,8 @@ export async function crawlSite(input: string): Promise<CrawlResult> {
     }
   }
 
-  const { contactUrl: _drop, ...result } = found
+  const { contactUrl: _drop, pages: _pages, ...result } = found
   void _drop
+  void _pages
   return result
 }

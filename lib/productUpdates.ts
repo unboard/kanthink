@@ -38,8 +38,8 @@ export const PRODUCT_UPDATES: ProductUpdate[] = [
     id: 'the-mix-harvest',
     date: '2026-12-12',
     kind: 'capability',
-    title: 'The Mix gathers from websites and photos',
-    body: 'Give The Mix a website and it brings in the logo, colors, words and pictures. Or take a photo of anything you like: it cuts out what’s in it, picks up the style, and starts a new mix or adds to one you have.',
+    title: 'The Mix learns your brand and collects your photos',
+    body: 'Give The Mix your website once and every mix starts with your logo, colors and words. Take photos of things you like on your phone and they’re waiting on your laptop, ready to be cut out and designed with. Mixes now follow your account.',
   },
   {
     id: 'the-mix',

@@ -175,5 +175,7 @@ export function cleanBrandKit(input: unknown, isOwnUrl: (url: string) => boolean
     assets: images(k.assets, 24),
     inspiration: images(k.inspiration, 8),
     voice: str(k.voice, 600),
+    about: str(k.about, 4000),
+    fonts: Array.isArray(k.fonts) ? k.fonts.filter((f): f is string => typeof f === 'string').map((f) => f.slice(0, 40)).slice(0, 4) : undefined,
   }
 }
