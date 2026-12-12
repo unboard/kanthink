@@ -598,7 +598,7 @@ export const InfiniteCanvas = forwardRef(function InfiniteCanvas({
     const show = (v) => { fitted.current = v; setView(v); };
     const el = rootRef.current; if (!el) return;
     const r = el.getBoundingClientRect(), b = bboxOf(list);
-    if (!b || !r.width) { show({ x: r.width / 2, y: r.height / 2, z: 1 }); return; }
+    if (!b || !r.width) { setView({ x: r.width / 2, y: r.height / 2, z: 1 }); return; }
     const pad = 80, z = clampZoom(Math.min((r.width - pad * 2) / Math.max(b.w, 1), (r.height - pad * 2) / Math.max(b.h, 1), 1));
     show({ z, x: r.width / 2 - (b.x + b.w / 2) * z, y: r.height / 2 - (b.y + b.h / 2) * z });
   };
