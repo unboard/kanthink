@@ -104,6 +104,46 @@
 .mix-top > * {
   transition: opacity 0.35s 0.55s;
 }
+/* Making them: nothing on screen but ingredients coming together. Then it slides up. */
+.mix-top.is-stage {
+  flex: 1 1 100%;
+  height: 100%;
+  min-height: 0;
+  pointer-events: none;
+}
+.mix-top.is-stage .mix-sky,
+.mix-top.is-stage .mix-cloud {
+  height: 100%;
+}
+.mix-top.is-stage .mix-cloud,
+.mix-top.is-settling .mix-cloud {
+  overflow: visible;
+}
+.mix-top.is-stage ~ .mix-table {
+  flex: 0 0 0;
+  visibility: hidden;
+}
+.mix-top.is-settling .mix-piece {
+  transition: transform 0.9s cubic-bezier(0.3, 0.75, 0.2, 1), width 0.9s cubic-bezier(0.3, 0.75, 0.2, 1), height 0.9s cubic-bezier(0.3, 0.75, 0.2, 1);
+}
+.mix-top.is-settling ~ .mix-table .mix-world,
+.mix-top.is-settling ~ .mix-table > [data-keep] {
+  animation: mix-come-in 0.9s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+}
+@keyframes mix-come-in {
+  from {
+    opacity: 0;
+    translate: 0 90px;
+  }
+}
+.mix-making {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
 /* Put away: the ingredients are specks in a strip, and the table has the room. */
 .mix-top.is-away {
   height: 46px;
@@ -362,10 +402,22 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .mix-bob,
-  .mix-condense {
+  .mix-condense,
+  .mix-top.is-settling ~ .mix-table .mix-world,
+  .mix-top.is-settling ~ .mix-table > [data-keep] {
     animation: none;
   }
+  /* With nothing moving, say what's happening instead. */
+  .mix-making {
+    inset: auto 0 16%;
+    width: auto;
+    height: auto;
+    clip-path: none;
+    text-align: center;
+    color: var(--soft);
+  }
   .mix-piece,
+  .mix-top.is-settling .mix-piece,
   .mix-top {
     transition: none;
   }

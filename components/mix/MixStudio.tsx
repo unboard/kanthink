@@ -99,7 +99,7 @@ const asPieces = (pics: Attach[], sorted: Sorted[]): Piece[] =>
     const s = sorted[i] ?? { name: 'Your picture', role: 'photo' }
     if (s.role === 'junk' && !a.logo) return []
     const role: Role | 'inspiration' = a.logo || s.role === 'junk' ? 'logo' : s.role
-    return [{ id: shortId(), name: s.name, role: role === 'inspiration' ? 'photo' : role, url: a.url, w: a.w, h: a.h, ...(a.alpha ? {} : { opaque: true }), ...(s.role === 'inspiration' ? { source: true } : {}) }]
+    return [{ id: a.id, name: s.name, role: role === 'inspiration' ? 'photo' : role, url: a.url, w: a.w, h: a.h, ...(a.alpha ? {} : { opaque: true }), ...(s.role === 'inspiration' ? { source: true } : {}) }]
   })
 type Pick = { board: string; el: string | null } | null
 
@@ -137,6 +137,11 @@ export function MixStudio() {
   /** There only while the ingredients are put away. */
   const strip = useRef<HTMLButtonElement>(null)
   const [away, setAway] = useState(false)
+  /** A new mix starts with the whole screen given to its ingredients; canvases come in when they're made. */
+  const [stage, setStage] = useState<'making' | 'settling' | null>(null)
+  const curtain = useRef<{ id: string; up: Promise<void> | null } | null>(null)
+  /** When the last ingredient to turn up will have finished coming together. */
+  const landed = useRef(0)
   /** Each canvas is handed a different way in (MOVES in lib/mix/server/bake.ts). */
   const moves = useRef(Math.floor(Math.random() * 8))
   const saving = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -177,6 +182,8 @@ export function MixStudio() {
     setText('')
     setSnaps([])
     setAway(false)
+    setStage(null)
+    curtain.current = null
     dust.current?.clear()
     setMissing(p?.plan && p.pieces.length < 20 ? (Object.keys(WAVES) as Wave[]) : [])
     window.history.replaceState(null, '', p ? `/mix?m=${p.id}` : '/mix')
@@ -187,7 +194,13 @@ export function MixStudio() {
       const id = new URLSearchParams(window.location.search).get('m')
       setOthers(all)
       const p = all.find((x) => x.id === id)
-      if (p) show(p)
+      if (p?.plan) show(p)
+      else if (p) {
+        // Closed before there was anything to show: hand back what was typed, to go again.
+        window.history.replaceState(null, '', '/mix')
+        if (ADDRESS.test(p.prompt)) setSite(p.prompt)
+        else setText(p.prompt)
+      }
       setReady(true)
     })
   }, [show])
@@ -354,6 +367,25 @@ export function MixStudio() {
     await Promise.all(jobs)
   }, [])
 
+  /** The ingredients slide up and the canvases come in. Waits for the last arrival; after that it's a no-op. */
+  const slideUp = useCallback((id: string): Promise<void> => {
+    const c = curtain.current
+    if (!c || c.id !== id) return Promise.resolve()
+    const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
+    c.up ??= (async () => {
+      await wait(60)
+      while (landed.current > performance.now()) await wait(landed.current - performance.now() + 20)
+      await wait(500)
+      if (curtain.current !== c) return
+      setStage('settling')
+      await wait(950)
+      if (curtain.current !== c) return
+      curtain.current = null
+      setStage(null)
+    })()
+    return c.up
+  }, [])
+
   const bakeBoard = useCallback(
     async (id: string, opts: { format: string; board?: string; note?: string; move?: number }) => {
       const p0 = live.current
@@ -382,6 +414,7 @@ export function MixStudio() {
           current: before?.sides,
           others: p0.boards.filter((b) => b.id !== boardId && b.idea).map((b) => b.idea),
         })
+        await slideUp(id)
         const made = await mend(live.current!, { id: boardId, format: opts.format, idea: r.idea, sides: r.sides })
         update(id, (p) => ({ ...p, boards: p.boards.map((b) => (b.id === boardId ? made : b)), cents: p.cents + r.cents }))
         if (live.current?.id === id) fly(boardId, made.sides)
@@ -406,7 +439,7 @@ export function MixStudio() {
         tell(null)
       }
     },
-    [fly, say, update],
+    [fly, say, slideUp, update],
   )
 
   const liftFrom = useCallback(
@@ -435,6 +468,16 @@ export function MixStudio() {
     const yours = attached
     show(p)
     saveMix(p)
+    curtain.current = { id: p.id, up: null }
+    landed.current = 0
+    setStage('making')
+    // What they brought is the first thing on stage, before anyone has looked at it.
+    const bring = (pics: Attach[]) =>
+      update(p.id, (x) => ({
+        ...x,
+        pieces: [...x.pieces, ...pics.filter((a) => !x.pieces.some((q) => q.id === a.id)).map((a): Piece => ({ id: a.id, name: 'Your picture', role: a.logo ? 'logo' : 'photo', url: a.url, w: a.w, h: a.h, ...(a.alpha ? {} : { opaque: true }) }))],
+      }))
+    if (yours.length) setTimeout(() => bring(yours), 700)
     setAttached([])
     setSite('')
     setChoosing(false)
@@ -456,6 +499,7 @@ export function MixStudio() {
           if (kit) chooseBrand(kit)
           update(p.id, (x) => ({ ...x, cents: x.cents + r.cents }))
           pics = [...yours, ...r.images.map((i) => ({ ...i, id: shortId() }))].slice(0, 6)
+          if (r.site.colors.length > 1) dust.current?.palette(r.site.colors)
         } catch (e) {
           if (!typed && !yours.length) throw e
           say(`${errText(e)} Making it from the rest.`)
@@ -463,6 +507,7 @@ export function MixStudio() {
         working('plan', true)
         working('site', false)
       }
+      if (pics.length > yours.length) bring(pics)
       const r = await call<{ plan: Plan; attached: Sorted[] }>({ op: 'plan', prompt: typed, images: pics.map((a) => a.url), wanted, site: about })
       setWanted([])
       used(yours)
@@ -474,6 +519,9 @@ export function MixStudio() {
         !typed && !about && `A collection gathered from pictures of ${r.attached.map((a) => a.name).join(', ')}. There is no business yet, so don’t invent one.`,
       ]
       update(p.id, (x) => ({ ...x, prompt: brief.filter(Boolean).join('\n\n'), plan: r.plan, facts, pieces: mine, brand: kit?.id, cents: x.cents + r.cents }))
+      requestAnimationFrame(() => {
+        if (live.current?.id === p.id) dust.current?.gather([...document.querySelectorAll('[data-piece]')].map((e) => e.getBoundingClientRect()))
+      })
       const refs = mine.filter((m) => m.role !== 'logo').map((m) => m.url)
       const photos = mine.filter((m) => m.opaque && m.role === 'photo').map((m) => m.url).slice(0, 4)
       if (photos.length) void liftFrom(p.id, r.plan, photos)
@@ -487,6 +535,7 @@ export function MixStudio() {
       if ((live.current?.pieces.length ?? 0) > 5 && keys[0]) bakeBoard(p.id, { format: keys[0] })
       await rest
       if (!live.current?.pieces.length) throw new Error('The ingredients didn’t come out this time. Try again.')
+      void slideUp(p.id)
       keys.slice(1).forEach((format) => bakeBoard(p.id, { format }))
     } catch (e) {
       say(errText(e))
@@ -496,12 +545,12 @@ export function MixStudio() {
         setText(typed)
         setSite(address)
         setAttached(yours)
-      }
+      } else void slideUp(p.id)
     } finally {
       working('plan', false)
       working('site', false)
     }
-  }, [attached, bakeBoard, brand, chooseBrand, liftFrom, runWave, say, show, site, text, update, used, wanted])
+  }, [attached, bakeBoard, brand, chooseBrand, liftFrom, runWave, say, slideUp, show, site, text, update, used, wanted])
 
   // -------------------------------------------------------------------------
   // Adding to a mix that already has a look
@@ -1168,8 +1217,9 @@ export function MixStudio() {
     const s = strip.current
     if (s) return dust.current.lift([{ url: p.url, rect: { left: r.width * 0.4, top: r.top + 160, width: r.width * 0.2, height: 80 } }], () => s.getBoundingClientRect())
     const to = el.getBoundingClientRect()
-    // Specks come together out of the middle of the sky.
-    dust.current.send(p.url, { left: r.left + r.width * (0.25 + Math.random() * 0.4), top: r.top + r.height * 0.3, width: r.width * 0.1, height: r.height * 0.4 }, to, delay)
+    landed.current = Math.max(landed.current, performance.now() + delay + 1250)
+    // Specks come out of the clump waiting nearby, or else the middle of the sky.
+    dust.current.send(p.url, dust.current.take(to, delay) ?? { left: r.left + r.width * (0.25 + Math.random() * 0.4), top: r.top + r.height * 0.3, width: r.width * 0.1, height: r.height * 0.4 }, to, delay)
   }, [])
 
   useEffect(() => {
@@ -1259,7 +1309,7 @@ export function MixStudio() {
             <ChevronDown size={15} aria-hidden />
           </button>
           <span className="flex-1" />
-          {mix && mix.cents > 0 && (
+          {mix && !stage && mix.cents > 0 && (
             <span className="text-[13px] px-2" style={{ color: 'var(--soft)' }} title="What this mix has cost so far">
               {money(mix.cents)}
             </span>
@@ -1500,16 +1550,16 @@ export function MixStudio() {
         ) : (
           <>
             {/* The cloud */}
-            <div className={`mix-top${away ? ' is-away' : ''}`}>
+            <div className={`mix-top${away ? ' is-away' : ''}${stage ? (stage === 'making' ? ' is-stage' : ' is-settling') : ''}`}>
             {away && (
               <button ref={strip} type="button" className="mix-strip" onClick={() => putAway(false)} title="Bring the ingredients back" aria-label="Bring the ingredients back">
                 {cooking && 'Adding more'}
               </button>
             )}
-            <div ref={sky} className="relative shrink-0">
-              <Cloud key={mix.id} pieces={mix.pieces} picked={piece} onPick={onPick} onArrive={onArrive} />
-              {!inCloud && (
-                <p className="absolute inset-x-0 bottom-0 text-[15px] pointer-events-none text-center px-8" style={{ color: 'var(--soft)' }}>
+            <div ref={sky} className="mix-sky relative shrink-0">
+              <Cloud key={mix.id} pieces={mix.pieces} stage={stage === 'making'} picked={piece} onPick={onPick} onArrive={onArrive} />
+              {(!inCloud || (stage === 'making' && inCloud < 7)) && (
+                <p className="mix-making" role="status">
                   {waves.has('site') ? 'Reading the website' : waves.has('plan') ? 'Working out the look, the words and what to draw' : cooking ? 'Drawing your ingredients' : ''}
                 </p>
               )}
@@ -1535,13 +1585,13 @@ export function MixStudio() {
                     Toss
                   </button>
                 </div>
-              ) : inCloud > 0 ? (
+              ) : inCloud > 0 && !stage ? (
                 <>
                   <span>{inCloud} ingredients</span>
                   {cooking && <span>· still adding {[...waves].map((w) => (w in WAVES ? WAVES[w as Wave].label : WAITING[w as Exclude<Wait, Wave>])).filter(Boolean).join(', ')}</span>}
                   {!cooking && missing.length > 0 && plan && (
                     <button type="button" className="mix-btn" style={{ height: 30 }} onClick={() => missing.forEach((w) => void runWave(mix.id, plan, w, mix.pieces.filter((p) => p.role === 'photo').map((p) => p.url).slice(0, 4)))}>
-                      Add the {missing.map((w) => WAVES[w].label).join(' and ')} that didn’t come out
+                      {phone ? 'Add what didn’t come out' : `Add the ${missing.map((w) => WAVES[w].label).join(' and ')} that didn’t come out`}
                     </button>
                   )}
                 </>

@@ -20,11 +20,14 @@ const MIN_CELL = 58
 
 export const Cloud = memo(function Cloud({
   pieces,
+  stage,
   picked,
   onPick,
   onArrive,
 }: {
   pieces: Piece[]
+  /** While they're being made they have the whole screen, spread evenly however few there are. */
+  stage: boolean
   picked: string | null
   onPick: (id: string | null) => void
   /** A piece just appeared: its element, so specks can gather into it. */
@@ -51,6 +54,29 @@ export const Cloud = memo(function Cloud({
   const place = useMemo(() => {
     const n = shown.length
     if (!n || !size.w) return { width: size.w, cell: 0, at: new Map<string, { x: number; y: number; s: number; r: number }>() }
+    if (stage) {
+      const at = new Map<string, { x: number; y: number; s: number; r: number }>()
+      const cols = Math.max(1, Math.min(n, Math.round(Math.sqrt((n * size.w) / size.h))))
+      const rows = Math.ceil(n / cols)
+      const gy = size.h / rows
+      const cell = Math.min(size.w < 640 ? 150 : 210, Math.sqrt((size.w * size.h) / (cols * rows)) * 0.96)
+      shown.forEach((p, i) => {
+        const a = hash(`${p.id}a`) - 0.5
+        const b = hash(`${p.id}b`) - 0.5
+        const row = Math.floor(i / cols)
+        const across = row === rows - 1 ? n - row * cols : cols
+        const gx = size.w / across
+        const s = cell * (p.role === 'hero' ? 1.2 : p.role === 'texture' || p.opaque ? 0.78 : 0.92 + a * 0.2)
+        const inside = (v: number, max: number) => Math.max(s * 0.5, Math.min(max - s * 0.5, v))
+        at.set(p.id, {
+          x: inside(((i % cols) + 0.5 + a * 0.34 + (across < 2 ? 0 : row % 2 ? 0.1 : -0.1)) * gx, size.w),
+          y: inside((row + 0.5 + b * 0.34) * gy, size.h),
+          s,
+          r: p.opaque || p.role === 'logo' ? 0 : b * 18,
+        })
+      })
+      return { width: size.w, cell, at }
+    }
     const ideal = Math.sqrt((size.w * size.h) / n) * 0.96
     const cell = Math.max(MIN_CELL, Math.min(128, ideal))
     const rows = Math.max(1, Math.floor(size.h / cell))
@@ -72,7 +98,7 @@ export const Cloud = memo(function Cloud({
       })
     })
     return { width, cell, at }
-  }, [shown, size])
+  }, [shown, size, stage])
 
   const els = useRef(new Map<string, HTMLButtonElement>())
   // Before paint, so a new piece is never seen whole before its specks arrive.
@@ -82,7 +108,8 @@ export const Cloud = memo(function Cloud({
     if (!fresh.length) return
     fresh.forEach((p, i) => {
       seen.current!.add(p.id)
-      const d = i * 70
+      // Slower while there's nothing else to look at, so each one is seen coming together.
+      const d = i * (stage ? 170 : 70)
       const el = els.current.get(p.id)
       const img = el?.querySelector('img')
       if (!el || !img) return
@@ -90,7 +117,7 @@ export const Cloud = memo(function Cloud({
       img.classList.add('mix-condense')
       onArrive(p, el, d)
     })
-  }, [shown, place, onArrive])
+  }, [shown, place, stage, onArrive])
 
   return (
     <div ref={box} className="mix-cloud" onClick={(e) => e.target === e.currentTarget && onPick(null)}>
