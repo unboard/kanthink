@@ -1,0 +1,1186 @@
+'use client'
+
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import Link from 'next/link'
+import { signIn, useSession } from 'next-auth/react'
+import { ArrowUp, ChevronDown, Download, ImagePlus, Maximize2, Plus, RefreshCw, Replace, Trash2, Undo2, X } from 'lucide-react'
+import { api, shortId, uploadImage } from '@/components/print/api'
+import { buildPrintPdf } from '@/lib/print/pdf'
+import { loadFonts, look, mend, sideImage, sideVector, sized } from '@/lib/mix/browser'
+import { FORMATS, formatOf } from '@/lib/mix/formats'
+import { FACT_BLANKS, type Board, type El, type Facts, type MixProject, type Piece, type PieceEl, type Plan, type Role, type Side } from '@/lib/mix/types'
+import { zip } from '@/lib/mix/zip'
+import { BoardView } from './BoardView'
+import { Cloud } from './Cloud'
+import { Dust } from './dust'
+import { deleteMix, listMixes, saveMix } from './store'
+
+/**
+ * The Mix. One prompt fills the cloud with ingredients; canvases below are baked from
+ * it. There is one input at the bottom, and it speaks to whatever is chosen: the cloud
+ * when nothing is, a canvas, or the words on it.
+ */
+
+type Wave = 'cutouts' | 'more' | 'graphics' | 'marks' | 'scenes'
+const WAVES: Record<Wave, { op: string; from?: number; label: string }> = {
+  cutouts: { op: 'cutouts', from: 0, label: 'cutouts' },
+  more: { op: 'cutouts', from: 16, label: 'more cutouts' },
+  graphics: { op: 'graphics', from: 0, label: 'patterns' },
+  marks: { op: 'graphics', from: 16, label: 'shapes and marks' },
+  scenes: { op: 'scenes', label: 'scenes' },
+}
+const FIRST_BAKES = 4
+const GAP = 56
+
+const EXAMPLES = [
+  'A postcard for my pressure washing business. Spring special, 15% off driveways and decks.',
+  'Grand opening for Hearth & Crumb, a neighborhood bakery. Free cinnamon roll with every coffee, Saturday 7am to noon.',
+  'Summer swim lessons at the city pool, ages 4 to 10. Cheerful, for parents.',
+]
+
+const money = (cents: number) => (cents < 100 ? `${Math.round(cents)}¢` : `$${(cents / 100).toFixed(2)}`)
+const errText = (e: unknown) => (e instanceof Error ? e.message : 'Something went wrong. Try again.')
+const call = <T,>(json: unknown) => api<T & { cents: number }>('/api/mix', { method: 'POST', json })
+
+function save(name: string, blob: Blob) {
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(blob)
+  a.download = name
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(a.href), 30_000)
+}
+
+/** Black or white, whichever reads on this color. */
+function inkOn(hex: string): string {
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16))
+  return r * 0.299 + g * 0.587 + b * 0.114 > 150 ? '#182023' : '#ffffff'
+}
+
+/** The campaign's loudest color, for the page's own buttons. */
+function loudest(plan: Plan): string {
+  const score = (hex: string) => {
+    const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16))
+    return Math.max(r, g, b) - Math.min(r, g, b)
+  }
+  return [...plan.palette].sort((a, b) => score(b.hex) - score(a.hex))[0]?.hex ?? '#d8432a'
+}
+
+type Attach = { id: string; url: string; w: number; h: number; alpha: boolean }
+type Pick = { board: string; el: string | null } | null
+
+export function MixStudio() {
+  const { status } = useSession()
+  const [mix, setMix] = useState<MixProject | null>(null)
+  const [others, setOthers] = useState<MixProject[]>([])
+  const [ready, setReady] = useState(false)
+  const [fontsFor, setFontsFor] = useState<string | null>(null)
+  const [waves, setWaves] = useState<Set<Wave | 'plan' | 'add'>>(new Set())
+  const [missing, setMissing] = useState<Wave[]>([])
+  const [busy, setBusy] = useState<Record<string, string>>({})
+  const [pick, setPick] = useState<Pick>(null)
+  const [piece, setPiece] = useState<string | null>(null)
+  const [text, setText] = useState('')
+  const [attached, setAttached] = useState<Attach[]>([])
+  const [uploading, setUploading] = useState(false)
+  const [wanted, setWanted] = useState<string[]>([])
+  const [choosing, setChoosing] = useState(false)
+  const [menu, setMenu] = useState<'mixes' | 'download' | 'sizes' | 'facts' | null>(null)
+  const [undo, setUndo] = useState<Board[][]>([])
+  const [notice, setNotice] = useState<string | null>(null)
+
+  const live = useRef<MixProject | null>(null)
+  const dust = useRef<Dust | null>(null)
+  const dustEl = useRef<HTMLCanvasElement>(null)
+  const sky = useRef<HTMLDivElement>(null)
+  /** Each canvas is handed a different way in (MOVES in lib/mix/server/bake.ts). */
+  const moves = useRef(Math.floor(Math.random() * 8))
+  const saving = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const say = useCallback((m: string) => setNotice(m), [])
+  useEffect(() => {
+    if (!notice) return
+    const t = setTimeout(() => setNotice(null), 6000)
+    return () => clearTimeout(t)
+  }, [notice])
+
+  /** Every change goes through here: newest state in hand for the long calls, saved a moment later. */
+  const update = useCallback((id: string, fn: (p: MixProject) => MixProject) => {
+    const cur = live.current
+    if (!cur || cur.id !== id) {
+      // They moved to another mix while this one was still cooking: finish it on disk.
+      listMixes().then((all) => {
+        const p = all.find((x) => x.id === id)
+        if (p) saveMix(fn(p))
+      })
+      return
+    }
+    const next = { ...fn(cur), updatedAt: Date.now() }
+    live.current = next
+    setMix(next)
+    if (saving.current) clearTimeout(saving.current)
+    saving.current = setTimeout(() => live.current && saveMix(live.current), 400)
+  }, [])
+
+  const show = useCallback((p: MixProject | null) => {
+    if (live.current) saveMix(live.current)
+    live.current = p
+    setMix(p)
+    setPick(null)
+    setPiece(null)
+    setUndo([])
+    setMenu(null)
+    setText('')
+    setMissing(p?.plan && p.pieces.length < 20 ? (Object.keys(WAVES) as Wave[]) : [])
+    window.history.replaceState(null, '', p ? `/mix?m=${p.id}` : '/mix')
+  }, [])
+
+  useEffect(() => {
+    listMixes().then((all) => {
+      const id = new URLSearchParams(window.location.search).get('m')
+      setOthers(all)
+      const p = all.find((x) => x.id === id)
+      if (p) show(p)
+      setReady(true)
+    })
+  }, [show])
+
+  useEffect(() => {
+    const d = new Dust(dustEl.current!)
+    dust.current = d
+    window.addEventListener('resize', d.resize)
+    return () => {
+      window.removeEventListener('resize', d.resize)
+      d.stop()
+    }
+  }, [])
+
+  const plan = mix?.plan
+  useEffect(() => {
+    if (!plan) return
+    dust.current?.palette(plan.palette.map((c) => c.hex))
+    let on = true
+    loadFonts(plan).then(() => on && setFontsFor(plan.fonts.display + plan.fonts.text))
+    return () => {
+      on = false
+    }
+  }, [plan])
+
+  const cooking = waves.size > 0
+  useEffect(() => {
+    dust.current?.swirlIn(cooking ? () => sky.current?.getBoundingClientRect() ?? null : null)
+  }, [cooking])
+
+  // -------------------------------------------------------------------------
+  // The cloud
+  // -------------------------------------------------------------------------
+
+  const working = (w: Wave | 'plan' | 'add', on: boolean) =>
+    setWaves((s) => {
+      const n = new Set(s)
+      if (on) n.add(w)
+      else n.delete(w)
+      return n
+    })
+
+  const addTo = useCallback((id: string, pieces: Piece[], cents: number) => update(id, (p) => ({ ...p, pieces: [...p.pieces, ...pieces], cents: p.cents + cents })), [update])
+
+  const runWave = useCallback(
+    async (id: string, plan: Plan, w: Wave, refs: string[]): Promise<boolean> => {
+      working(w, true)
+      try {
+        const r = await call<{ pieces: Piece[] }>({ op: WAVES[w].op, from: WAVES[w].from, plan, refs })
+        addTo(id, r.pieces, r.cents)
+        setMissing((m) => m.filter((x) => x !== w))
+        return true
+      } catch (e) {
+        console.error('[mix]', w, e)
+        setMissing((m) => (m.includes(w) ? m : [...m, w]))
+        return false
+      } finally {
+        working(w, false)
+      }
+    },
+    [addTo],
+  )
+
+  // -------------------------------------------------------------------------
+  // Baking
+  // -------------------------------------------------------------------------
+
+  const setBoard = useCallback((id: string, board: string, fn: (b: Board) => Board) => update(id, (p) => ({ ...p, boards: p.boards.map((b) => (b.id === board ? fn(b) : b)) })), [update])
+
+  /** Ingredients stream from the cloud into their places. */
+  const fly = useCallback(async (boardId: string, sides: Side[]) => {
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+    const jobs: Promise<void>[] = []
+    let order = 0
+    sides.forEach((side, i) => {
+      const root = document.querySelector<HTMLElement>(`[data-board="${boardId}"][data-side="${i}"]`)
+      if (!root) return
+      root.classList.add('is-baking')
+      const clip = root.getBoundingClientRect()
+      const own = side.els.map((el) => {
+        const node = root.querySelector<SVGElement>(`[data-el="${el.id}"]`)
+        const land = () => node?.classList.add('is-landed')
+        const delay = order++ * 85
+        const from = el.t === 'piece' ? document.querySelector(`[data-piece="${el.piece}"] img`)?.getBoundingClientRect() : null
+        const p = el.t === 'piece' ? live.current?.pieces.find((x) => x.id === el.piece) : null
+        const to = node?.getBoundingClientRect()
+        if (!from || !p || !to || !dust.current) return new Promise<void>((r) => setTimeout(() => (land(), r()), delay + 700))
+        // What's cropped off the canvas lands at its edge rather than beside it.
+        const left = Math.max(to.left, clip.left)
+        const top = Math.max(to.top, clip.top)
+        const shown = { left, top, width: Math.min(to.right, clip.right) - left, height: Math.min(to.bottom, clip.bottom) - top }
+        return dust.current.send(p.url, from, shown, delay).then(land)
+      })
+      jobs.push(
+        Promise.all(own).then(() => {
+          setTimeout(() => root.classList.remove('is-baking'), 260)
+        }),
+      )
+    })
+    await Promise.all(jobs)
+  }, [])
+
+  const bakeBoard = useCallback(
+    async (id: string, opts: { format: string; board?: string; note?: string; move?: number }) => {
+      const p0 = live.current
+      if (!p0?.plan || p0.id !== id) return
+      const boardId = opts.board ?? shortId()
+      const before = p0.boards.find((b) => b.id === boardId)
+      if (!before) update(id, (p) => ({ ...p, boards: [...p.boards, { id: boardId, format: opts.format, idea: '', sides: [] }] }))
+      else setUndo((u) => [...u.slice(-19), p0.boards])
+      const tell = (label: string | null) =>
+        setBusy((b) => {
+          const n = { ...b }
+          if (label) n[boardId] = label
+          else delete n[boardId]
+          return n
+        })
+      tell(opts.note ? 'Changing it' : 'Choosing ingredients')
+      const common = () => {
+        const p = live.current!
+        return { op: 'bake', prompt: p.prompt, plan: p.plan, facts: p.facts, pieces: p.pieces.map((x) => ({ ...x, svg: undefined })), format: opts.format }
+      }
+      try {
+        const r = await call<{ idea: string; sides: Side[] }>({
+          ...common(),
+          note: opts.note,
+          move: opts.move ?? moves.current++,
+          current: before?.sides,
+          others: p0.boards.filter((b) => b.id !== boardId && b.idea).map((b) => b.idea),
+        })
+        const made = await mend(live.current!, { id: boardId, format: opts.format, idea: r.idea, sides: r.sides })
+        update(id, (p) => ({ ...p, boards: p.boards.map((b) => (b.id === boardId ? made : b)), cents: p.cents + r.cents }))
+        if (live.current?.id === id) fly(boardId, made.sides)
+
+        // One look at how it really came out, and a fix if it needs one.
+        const seen = await look(live.current!, made, 1100)
+        if (opts.note && !seen.problems.length) return
+        tell('Taking a second look')
+        const second = await call<{ idea: string; sides: Side[] }>({ ...common(), current: made.sides, seen })
+        const fixed = await mend(live.current!, { ...made, sides: second.sides })
+        const now = live.current?.boards.find((b) => b.id === boardId)
+        // If they've already moved something, their version wins.
+        if (now && now.sides !== made.sides) update(id, (p) => ({ ...p, cents: p.cents + second.cents }))
+        else update(id, (p) => ({ ...p, boards: p.boards.map((b) => (b.id === boardId ? { ...b, idea: second.idea || b.idea, sides: fixed.sides } : b)), cents: p.cents + second.cents }))
+      } catch (e) {
+        const now = live.current?.boards.find((b) => b.id === boardId)
+        if (now && !now.sides.length) {
+          update(id, (p) => ({ ...p, boards: p.boards.filter((b) => b.id !== boardId) }))
+          say(errText(e))
+        } else if (before) say(errText(e))
+      } finally {
+        tell(null)
+      }
+    },
+    [fly, say, update],
+  )
+
+  const begin = useCallback(async () => {
+    const prompt = text.trim()
+    if (!prompt) return
+    const t = Date.now()
+    const p: MixProject = { id: shortId(), prompt, pieces: [], boards: [], facts: { name: '', phone: '', web: '' }, cents: 0, createdAt: t, updatedAt: t }
+    const pics = attached
+    show(p)
+    saveMix(p)
+    setAttached([])
+    setChoosing(false)
+    working('plan', true)
+    try {
+      const r = await call<{ plan: Plan; attached: { name: string; role: Role }[] }>({ op: 'plan', prompt, images: pics.map((a) => a.url), wanted })
+      setWanted([])
+      const mine: Piece[] = pics.map((a, i) => ({ id: shortId(), name: r.attached[i]?.name ?? 'Your picture', role: r.attached[i]?.role ?? 'photo', url: a.url, w: a.w, h: a.h, ...(a.alpha ? {} : { opaque: true }) }))
+      update(p.id, (x) => ({ ...x, plan: r.plan, facts: r.plan.facts, pieces: mine, cents: r.cents }))
+      const refs = mine.filter((m) => m.role !== 'logo').map((m) => m.url)
+      const cut = Promise.all([runWave(p.id, r.plan, 'cutouts', refs), runWave(p.id, r.plan, 'more', refs)])
+      const rest = Promise.all([runWave(p.id, r.plan, 'graphics', []), runWave(p.id, r.plan, 'marks', []), runWave(p.id, r.plan, 'scenes', refs)])
+      working('plan', false)
+      const keys = r.plan.formats.map((f) => f.key).slice(0, Math.max(FIRST_BAKES, wanted.length))
+      // The first canvas starts as soon as there's enough to bake with; the rest get the whole cloud.
+      await cut
+      if ((live.current?.pieces.length ?? 0) > 5 && keys[0]) bakeBoard(p.id, { format: keys[0] })
+      await rest
+      if (!live.current?.pieces.length) throw new Error('The ingredients didn’t come out this time. Try again.')
+      keys.slice(1).forEach((format) => bakeBoard(p.id, { format }))
+    } catch (e) {
+      say(errText(e))
+      if (!live.current?.plan && live.current?.id === p.id) {
+        deleteMix(p.id)
+        show(null)
+        setText(prompt)
+        setAttached(pics)
+      }
+    } finally {
+      working('plan', false)
+    }
+  }, [attached, bakeBoard, runWave, say, show, text, update, wanted])
+
+  // -------------------------------------------------------------------------
+  // The one input
+  // -------------------------------------------------------------------------
+
+  const board = pick && mix ? mix.boards.find((b) => b.id === pick.board) : undefined
+  const boardFormat = board && formatOf(board.format)
+  const chosen = board && pick?.el ? board.sides.flatMap((s) => s.els).find((e) => e.id === pick.el) : undefined
+  const pickedPiece = piece ? mix?.pieces.find((p) => p.id === piece) : undefined
+
+  const changeEl = useCallback(
+    (boardId: string, el: El, remember = true) => {
+      const p = live.current
+      if (!p) return
+      if (remember) setUndo((u) => [...u.slice(-19), p.boards])
+      setBoard(p.id, boardId, (b) => ({ ...b, sides: b.sides.map((s) => (s.els.some((x) => x.id === el.id) ? { ...s, els: s.els.map((x) => (x.id === el.id ? el : x)) } : s)) }))
+    },
+    [setBoard],
+  )
+  const dropEl = (boardId: string, id: string) => {
+    if (!mix) return
+    setUndo((u) => [...u.slice(-19), mix.boards])
+    setBoard(mix.id, boardId, (b) => ({ ...b, sides: b.sides.map((s) => ({ ...s, els: s.els.filter((x) => x.id !== id) })) }))
+    setPick({ board: boardId, el: null })
+  }
+
+  /** Another ingredient that can do the same job: same role, nearest shape. */
+  const standIn = (el: PieceEl, from: Piece[], after?: string): Piece | undefined => {
+    const now = mix?.pieces.find((p) => p.id === el.piece)
+    const kin = from.filter((p) => !p.tossed && p.id !== el.piece && (now ? p.role === now.role : true) && !!p.opaque === !!now?.opaque)
+    const pool = (kin.length ? kin : from.filter((p) => !p.tossed && p.id !== el.piece && !p.opaque)).sort((a, b) => Math.abs(Math.log(a.w / a.h / (el.w / el.h))) - Math.abs(Math.log(b.w / b.h / (el.w / el.h))))
+    if (!after) return pool[0]
+    return pool[(pool.findIndex((p) => p.id === after) + 1) % pool.length]
+  }
+  const swapTo = (el: PieceEl, p: Piece): PieceEl => {
+    if (el.cover) return { ...el, piece: p.id }
+    // Same center, same amount of canvas, the new piece's own proportions.
+    const area = el.w * el.h
+    const w = Math.sqrt((area * p.w) / p.h)
+    const h = area / w
+    return { ...el, piece: p.id, x: el.x + (el.w - w) / 2, y: el.y + (el.h - h) / 2, w, h }
+  }
+
+  const swaps = useRef<{ el: string; seen: string[] }>({ el: '', seen: [] })
+  const swap = () => {
+    if (!mix || !board || chosen?.t !== 'piece') return
+    if (swaps.current.el !== chosen.id) swaps.current = { el: chosen.id, seen: [chosen.piece] }
+    const { seen } = swaps.current
+    const next = standIn(chosen, mix.pieces.filter((p) => !seen.includes(p.id))) ?? mix.pieces.find((p) => p.id === seen[0])
+    if (!next) return
+    swaps.current.seen = seen.includes(next.id) ? [next.id] : [...seen, next.id]
+    changeEl(board.id, swapTo(chosen, next))
+  }
+
+  const toss = (id: string) => {
+    if (!mix) return
+    setUndo((u) => [...u.slice(-19), mix.boards])
+    const rest = mix.pieces.filter((p) => p.id !== id)
+    update(mix.id, (p) => ({
+      ...p,
+      pieces: p.pieces.map((x) => (x.id === id ? { ...x, tossed: true } : x)),
+      boards: p.boards.map((b) => ({
+        ...b,
+        sides: b.sides.map((s) => ({
+          ...s,
+          els: s.els.map((e) => {
+            if (e.t !== 'piece' || e.piece !== id) return e
+            const other = standIn(e, rest)
+            return other ? swapTo(e, other) : e
+          }),
+        })),
+      })),
+    }))
+    setPiece(null)
+  }
+
+  const place = (p: Piece) => {
+    if (!mix || !board || !boardFormat) return
+    setUndo((u) => [...u.slice(-19), mix.boards])
+    const { trim } = boardFormat
+    const side = Math.max(0, board.sides.findIndex((s) => s.els.some((e) => e.id === pick?.el)))
+    const k = Math.min((trim.w * 0.45) / p.w, (trim.h * 0.45) / p.h)
+    const el: PieceEl = { id: shortId(), t: 'piece', piece: p.id, w: p.w * k, h: p.h * k, x: trim.x + (trim.w - p.w * k) / 2, y: trim.y + (trim.h - p.h * k) / 2 }
+    setBoard(mix.id, board.id, (b) => ({ ...b, sides: b.sides.map((s, i) => (i === side ? { ...s, els: [...s.els, el] } : s)) }))
+    setPick({ board: board.id, el: el.id })
+    setPiece(null)
+  }
+
+  const askFor = async (request: string, like?: Piece) => {
+    if (!mix?.plan) return
+    working('add', true)
+    setPiece(null)
+    try {
+      const r = await call<{ pieces: Piece[] }>({ op: 'add', plan: mix.plan, request, like: like?.url })
+      addTo(mix.id, r.pieces, r.cents)
+    } catch (e) {
+      say(errText(e))
+    } finally {
+      working('add', false)
+    }
+  }
+
+  const files = async (list: FileList | File[] | null) => {
+    const pics = [...(list ?? [])].filter((f) => f.type.startsWith('image/')).slice(0, 6)
+    if (!pics.length) return
+    setUploading(true)
+    for (const f of pics) {
+      try {
+        const alpha = /png|svg|webp/.test(f.type)
+        const up = await uploadImage(f, alpha ? 'logo' : 'asset')
+        if (live.current) {
+          const name = f.name.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ').slice(0, 40)
+          addTo(live.current.id, [{ id: shortId(), name: name || 'Your picture', role: alpha ? 'object' : 'photo', url: up.url, w: up.width, h: up.height, ...(alpha ? {} : { opaque: true }) }], 0)
+        } else setAttached((a) => [...a, { id: shortId(), url: up.url, w: up.width, h: up.height, alpha }])
+      } catch (e) {
+        say(errText(e))
+      }
+    }
+    setUploading(false)
+  }
+
+  const submit = () => {
+    const t = text.trim()
+    if (!t) return
+    if (!mix) return void begin()
+    setText('')
+    if (board && !chosen) return void bakeBoard(mix.id, { format: board.format, board: board.id, note: t })
+    if (!board) void askFor(t)
+  }
+
+  // -------------------------------------------------------------------------
+  // Files out
+  // -------------------------------------------------------------------------
+
+  const [exporting, setExporting] = useState(false)
+  const filesFor = async (b: Board): Promise<{ name: string; blob: Blob }[]> => {
+    const f = formatOf(b.format)!
+    const base = `${(mix?.plan?.title ?? 'mix').replace(/[^\w ]+/g, '').trim()} - ${f.name}`
+    if (!f.spec) return [{ name: `${base}.png`, blob: (await sideImage(mix!, b, 0, 'image/png')).blob }]
+    const pages = []
+    for (let i = 0; i < b.sides.length; i++) {
+      const s = await sideImage(mix!, b, i, 'image/jpeg')
+      pages.push({ jpeg: new Uint8Array(await s.blob.arrayBuffer()), width: s.w, height: s.h })
+    }
+    return [{ name: `${base}.pdf`, blob: new Blob([buildPrintPdf(f.spec, pages, { title: base }) as BlobPart], { type: 'application/pdf' }) }]
+  }
+  const exportAs = async (fn: () => Promise<void>) => {
+    setMenu(null)
+    setExporting(true)
+    try {
+      await fn()
+    } catch (e) {
+      say(errText(e))
+    } finally {
+      setExporting(false)
+    }
+  }
+  const downloadBoard = (b: Board, svg: boolean) =>
+    exportAs(async () => {
+      if (!svg) for (const f of await filesFor(b)) save(f.name, f.blob)
+      else for (let i = 0; i < b.sides.length; i++) save(`${formatOf(b.format)!.name}${b.sides.length > 1 ? ` ${b.sides[i].label}` : ''}.svg`, await sideVector(mix!, b, i))
+    })
+  const downloadAll = () =>
+    exportAs(async () => {
+      const out: { name: string; data: Uint8Array }[] = []
+      for (const b of mix!.boards.filter((x) => x.sides.length)) {
+        for (const f of await filesFor(b)) {
+          let name = f.name
+          for (let n = 2; out.some((o) => o.name === name); n++) name = f.name.replace(/(\.\w+)$/, ` ${n}$1`)
+          out.push({ name, data: new Uint8Array(await f.blob.arrayBuffer()) })
+        }
+      }
+      save(`${mix!.plan!.title}.zip`, new Blob([zip(out) as BlobPart], { type: 'application/zip' }))
+    })
+
+  // -------------------------------------------------------------------------
+  // The table: pan, zoom, and where everything sits
+  // -------------------------------------------------------------------------
+
+  const table = useRef<HTMLDivElement>(null)
+  const world = useRef<HTMLDivElement>(null)
+  const view = useRef({ x: 0, y: 0, k: 0.6 })
+  const [tableW, setTableW] = useState(1000)
+  const touched = useRef(false)
+  const settle = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const zoomNow = useCallback(() => view.current.k, [])
+
+  const paint = useCallback(() => {
+    const w = world.current
+    if (!w) return
+    const { x, y, k } = view.current
+    // A layer of its own only while it moves: smooth to drag, redrawn sharp at rest.
+    w.style.willChange = 'transform'
+    w.style.transform = `translate(${x}px, ${y}px) scale(${k})`
+    if (settle.current) clearTimeout(settle.current)
+    settle.current = setTimeout(() => {
+      w.style.willChange = ''
+      // Labels keep their size on screen however far out the table is.
+      w.style.setProperty('--iz', String(1 / view.current.k))
+    }, 160)
+  }, [])
+
+  const phone = tableW < 640
+  const layout = useMemo(() => {
+    const rowW = phone ? 430 : Math.max(1250, Math.min(2000, tableW))
+    const at = new Map<string, { x: number; y: number; w: number }>()
+    const ghosts: { key: string; why: string; x: number; y: number; w: number; h: number }[] = []
+    let x = 0
+    let y = 0
+    let rowH = 0
+    let right = 0
+    const put = (sides: number, w: number, h: number) => {
+      const total = phone ? w : w * sides + 16 * (sides - 1)
+      const tall = (phone ? h * sides + 16 * (sides - 1) : h) + 34
+      if (x && x + total > rowW) {
+        x = 0
+        y += rowH + GAP
+        rowH = 0
+      }
+      const spot = { x, y, w }
+      x += total + GAP
+      right = Math.max(right, x - GAP)
+      rowH = Math.max(rowH, tall)
+      return spot
+    }
+    const dims = (key: string) => {
+      const f = formatOf(key)!
+      const long = 440 * f.scale
+      const k = Math.min(long / Math.max(f.trim.w, f.trim.h), phone ? 430 / f.trim.w : Infinity)
+      return { f, w: f.trim.w * k, h: f.trim.h * k }
+    }
+    for (const b of mix?.boards ?? []) {
+      const d = dims(b.format)
+      at.set(b.id, put(d.f.sides.length, d.w, d.h))
+    }
+    const have = new Set((mix?.boards ?? []).map((b) => b.format))
+    for (const s of mix?.plan?.formats ?? []) {
+      if (have.has(s.key) || !formatOf(s.key)) continue
+      const d = dims(s.key)
+      const w = Math.max(d.w * 0.62, 130)
+      const h = Math.max(d.h * 0.62, 96)
+      ghosts.push({ ...s, ...put(1, w, h), h })
+    }
+    return { at, ghosts, w: Math.max(right, 1), h: y + rowH }
+  }, [mix?.boards, mix?.plan, phone, tableW])
+
+  /** Starts as wide as the screen, so pieces are big enough to read. `all` shows the whole table. */
+  const fit = useCallback((all = false) => {
+    const t = table.current
+    if (!t) return
+    const w = t.clientWidth
+    const pad = phone ? 20 : 48
+    const wide = Math.min(1.1, (w - pad * 2) / layout.w)
+    const k = all ? Math.max(0.12, Math.min(wide, (t.clientHeight - 48 - 96) / layout.h)) : wide
+    view.current = { k, x: (w - layout.w * k) / 2, y: 48 }
+    paint()
+  }, [layout.w, layout.h, paint, phone])
+
+  useEffect(() => {
+    const t = table.current
+    if (!t) return
+    const ro = new ResizeObserver(() => setTableW(t.clientWidth))
+    ro.observe(t)
+    return () => ro.disconnect()
+  }, [mix?.id])
+  const mixId = mix?.id
+  useEffect(() => {
+    touched.current = false
+  }, [mixId])
+  useEffect(() => {
+    if (!touched.current) fit()
+  }, [fit])
+
+  useEffect(() => {
+    const t = table.current
+    if (!t) return
+    const at = (cx: number, cy: number, k: number) => {
+      const r = t.getBoundingClientRect()
+      const v = view.current
+      const nk = Math.min(4, Math.max(0.12, k))
+      const px = cx - r.left
+      const py = cy - r.top
+      view.current = { k: nk, x: px - ((px - v.x) * nk) / v.k, y: py - ((py - v.y) * nk) / v.k }
+      touched.current = true
+      paint()
+    }
+    const wheel = (e: WheelEvent) => {
+      e.preventDefault()
+      touched.current = true
+      if (e.ctrlKey || e.metaKey) at(e.clientX, e.clientY, view.current.k * Math.exp(-e.deltaY * 0.006))
+      else {
+        view.current = { ...view.current, x: view.current.x - (e.shiftKey ? e.deltaY : e.deltaX), y: view.current.y - (e.shiftKey ? 0 : e.deltaY) }
+        paint()
+      }
+    }
+    const touches = new Map<number, { x: number; y: number }>()
+    let travel = 0
+    const down = (e: PointerEvent) => {
+      if (e.button > 1) return
+      touches.set(e.pointerId, { x: e.clientX, y: e.clientY })
+      if (touches.size === 1) travel = 0
+    }
+    const move = (e: PointerEvent) => {
+      const was = touches.get(e.pointerId)
+      if (!was || document.body.dataset.mixHeld) return
+      const dx = e.clientX - was.x
+      const dy = e.clientY - was.y
+      if (touches.size === 1) {
+        travel += Math.hypot(dx, dy)
+        touches.set(e.pointerId, { x: e.clientX, y: e.clientY })
+        if (travel < 6) return
+        t.classList.add('is-panning')
+        touched.current = true
+        view.current = { ...view.current, x: view.current.x + dx, y: view.current.y + dy }
+        paint()
+      } else {
+        const other = [...touches].find(([id]) => id !== e.pointerId)?.[1]
+        touches.set(e.pointerId, { x: e.clientX, y: e.clientY })
+        travel = 99
+        if (!other) return
+        const d0 = Math.hypot(was.x - other.x, was.y - other.y)
+        const d1 = Math.hypot(e.clientX - other.x, e.clientY - other.y)
+        view.current = { ...view.current, x: view.current.x + dx / 2, y: view.current.y + dy / 2 }
+        at((e.clientX + other.x) / 2, (e.clientY + other.y) / 2, (view.current.k * d1) / Math.max(1, d0))
+      }
+    }
+    const up = (e: PointerEvent) => {
+      touches.delete(e.pointerId)
+      if (!touches.size) t.classList.remove('is-panning')
+    }
+    // A drag that ends over a canvas isn't a tap on it.
+    const click = (e: MouseEvent) => {
+      if (travel >= 6) {
+        e.stopPropagation()
+        e.preventDefault()
+        travel = 0
+      }
+    }
+    t.addEventListener('wheel', wheel, { passive: false })
+    t.addEventListener('pointerdown', down)
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+    window.addEventListener('pointercancel', up)
+    t.addEventListener('click', click, true)
+    return () => {
+      t.removeEventListener('wheel', wheel)
+      t.removeEventListener('pointerdown', down)
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', up)
+      window.removeEventListener('pointercancel', up)
+      t.removeEventListener('click', click, true)
+    }
+  }, [paint, mixId])
+
+  const onSelect = useCallback((b: string, el: string | null) => {
+    setPick({ board: b, el })
+    setPiece(null)
+    setMenu(null)
+  }, [])
+  const onChange = useCallback((b: string, _side: number, el: El) => changeEl(b, el), [changeEl])
+  const onPick = useCallback((id: string | null) => {
+    setPiece(id)
+    setMenu(null)
+  }, [])
+  const onArrive = useCallback((p: Piece, el: HTMLElement, delay: number) => {
+    const r = sky.current?.getBoundingClientRect()
+    if (!r || !dust.current) return
+    const to = el.getBoundingClientRect()
+    // Specks come together out of the middle of the sky.
+    dust.current.send(p.url, { left: r.left + r.width * (0.25 + Math.random() * 0.4), top: r.top + r.height * 0.3, width: r.width * 0.1, height: r.height * 0.4 }, to, delay)
+  }, [])
+
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      const typing = /^(INPUT|TEXTAREA)$/.test((e.target as HTMLElement).tagName)
+      if (e.key === 'Escape') {
+        setMenu(null)
+        setPiece(null)
+        setPick((p) => (p?.el ? { ...p, el: null } : null))
+      } else if (!typing && (e.key === 'Delete' || e.key === 'Backspace') && pick?.el) dropEl(pick.board, pick.el)
+      else if (!typing && (e.ctrlKey || e.metaKey) && e.key === 'z') {
+        e.preventDefault()
+        goBack()
+      }
+    }
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  })
+
+  const goBack = () => {
+    const last = undo[undo.length - 1]
+    if (!last || !mix) return
+    setUndo((u) => u.slice(0, -1))
+    update(mix.id, (p) => ({ ...p, boards: last, pieces: p.pieces.map((x) => (x.tossed && last.some((b) => b.sides.some((s) => s.els.some((e) => e.t === 'piece' && e.piece === x.id))) ? { ...x, tossed: false } : x)) }))
+  }
+
+  // -------------------------------------------------------------------------
+
+  const pop = plan ? loudest(plan) : null
+  const fontsOk = !!plan && fontsFor === plan.fonts.display + plan.fonts.text
+  const inCloud = mix?.pieces.filter((p) => !p.tossed).length ?? 0
+  const blank = mix && plan && (['name', 'phone', 'web'] as (keyof Facts)[]).some((k) => !mix.facts[k].trim())
+  const theme = pop ? ({ '--pop': pop, '--pop-ink': inkOn(pop) } as React.CSSProperties) : undefined
+
+  const signedOut = status === 'unauthenticated'
+
+  const fileButton = (
+    <label className="mix-btn is-icon cursor-pointer" title="Add your own pictures or logo">
+      <ImagePlus size={19} aria-hidden />
+      <span className="sr-only">Add your own pictures or logo</span>
+      <input type="file" accept="image/*" multiple className="sr-only" onChange={(e) => { void files(e.target.files); e.target.value = '' }} />
+    </label>
+  )
+
+  return (
+    <div
+      className="contents"
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => {
+        e.preventDefault()
+        void files(e.dataTransfer.files)
+      }}
+      onPaste={(e) => {
+        if (e.clipboardData.files.length) void files(e.clipboardData.files)
+      }}
+    >
+      <div className="flex flex-col h-full" style={theme}>
+        {/* Top */}
+        <header className="relative z-30 flex items-center gap-1 px-3 h-[54px] shrink-0">
+          <button type="button" className="mix-btn" onClick={() => setMenu(menu === 'mixes' ? null : 'mixes')} aria-expanded={menu === 'mixes'}>
+            <span className="truncate max-w-[46vw]">{plan?.title ?? 'The Mix'}</span>
+            <ChevronDown size={15} aria-hidden />
+          </button>
+          <span className="flex-1" />
+          {mix && mix.cents > 0 && (
+            <span className="text-[13px] px-2" style={{ color: 'var(--soft)' }} title="What this mix has cost so far">
+              {money(mix.cents)}
+            </span>
+          )}
+          {undo.length > 0 && (
+            <button type="button" className="mix-btn is-icon" onClick={goBack} title="Undo" aria-label="Undo">
+              <Undo2 size={18} />
+            </button>
+          )}
+          {mix && mix.boards.some((b) => b.sides.length) && (
+            <button type="button" className="mix-btn" onClick={downloadAll} disabled={exporting} title="Download pack">
+              <Download size={17} aria-hidden />
+              {exporting ? 'Packing' : phone ? 'Pack' : 'Download pack'}
+            </button>
+          )}
+          {menu === 'mixes' && (
+            <div className="mix-panel absolute left-3 top-[52px] w-[290px] p-1.5 max-h-[60vh] overflow-auto">
+              <button type="button" className="mix-btn w-full" onClick={() => show(null)}>
+                <Plus size={17} aria-hidden /> New mix
+              </button>
+              {[...(mix ? [mix] : []), ...others.filter((o) => o.id !== mix?.id)].map((o) => (
+                <div key={o.id} className="flex items-center">
+                  <button
+                    type="button"
+                    className="mix-btn flex-1 min-w-0"
+                    onClick={async () => {
+                      const all = await listMixes()
+                      setOthers(all)
+                      const p = o.id === mix?.id ? mix : all.find((x) => x.id === o.id)
+                      if (p) show(p)
+                    }}
+                  >
+                    <span className="truncate">{o.plan?.title ?? o.prompt}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="mix-btn is-icon"
+                    aria-label={`Delete ${o.plan?.title ?? 'this mix'}`}
+                    title="Delete"
+                    onClick={() => {
+                      if (!window.confirm(`Delete “${o.plan?.title ?? o.prompt.slice(0, 40)}”? This can’t be undone.`)) return
+                      deleteMix(o.id)
+                      setOthers((l) => l.filter((x) => x.id !== o.id))
+                      if (o.id === mix?.id) {
+                        live.current = null
+                        show(null)
+                      }
+                    }}
+                  >
+                    <Trash2 size={16} style={{ color: 'var(--soft)' }} />
+                  </button>
+                </div>
+              ))}
+              <Link href="/print" className="mix-btn w-full" style={{ color: 'var(--soft)' }}>
+                Print studio
+              </Link>
+            </div>
+          )}
+        </header>
+
+        {!mix ? (
+          /* Start */
+          <main className="flex-1 min-h-0 overflow-auto grid place-items-center px-5 pb-[12vh]">
+            <div className="w-full max-w-[620px]">
+              <h1 className="text-[clamp(28px,5.4vw,44px)] leading-[1.06] font-semibold tracking-[-0.025em] text-balance">Say what you’re promoting. Get everything to promote it with.</h1>
+              <div className="mix-panel mt-7 p-3">
+                <textarea
+                  value={text}
+                  onChange={(e) => setText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey && !signedOut) {
+                      e.preventDefault()
+                      submit()
+                    }
+                  }}
+                  rows={3}
+                  autoFocus
+                  aria-label="What are you promoting?"
+                  placeholder="A postcard for my pressure washing business…"
+                  className="w-full resize-none text-[17px] leading-snug px-2 pt-1.5"
+                />
+                {attached.length > 0 && (
+                  <div className="flex gap-2 px-2 pb-2 flex-wrap">
+                    {attached.map((a) => (
+                      <button key={a.id} type="button" className="relative" onClick={() => setAttached((l) => l.filter((x) => x.id !== a.id))} aria-label="Remove this picture" title="Remove">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img src={sized(a.url, 160)} alt="" className="h-14 w-14 object-contain rounded-lg" style={{ background: 'var(--table)' }} />
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {choosing && (
+                  <div className="flex flex-wrap gap-1.5 px-2 pb-3 pt-1">
+                    {FORMATS.map((f) => {
+                      const on = wanted.includes(f.key)
+                      return (
+                        <button
+                          key={f.key}
+                          type="button"
+                          aria-pressed={on}
+                          onClick={() => setWanted((w) => (on ? w.filter((k) => k !== f.key) : [...w, f.key]))}
+                          className="h-8 px-3 rounded-full text-[13px]"
+                          style={on ? { background: 'var(--ink)', color: '#fff' } : { background: 'var(--table)' }}
+                        >
+                          {f.name}
+                        </button>
+                      )
+                    })}
+                  </div>
+                )}
+                <div className="flex items-center gap-1">
+                  {fileButton}
+                  <button type="button" className="mix-btn" style={{ color: 'var(--soft)' }} onClick={() => setChoosing((c) => !c)} aria-expanded={choosing}>
+                    {wanted.length ? `${wanted.length} picked` : 'Pick pieces'}
+                  </button>
+                  <span className="flex-1" />
+                  {uploading && <span className="text-[13px] px-2" style={{ color: 'var(--soft)' }}>Adding…</span>}
+                  {signedOut ? (
+                    <button type="button" className="mix-btn is-main" onClick={() => signIn('google', { callbackUrl: '/mix' })}>
+                      Sign in to start
+                    </button>
+                  ) : (
+                    <button type="button" className="mix-btn is-main" disabled={!text.trim() || uploading || !ready} onClick={submit}>
+                      Make the mix
+                    </button>
+                  )}
+                </div>
+              </div>
+              <p className="text-[13px] mt-3 px-1" style={{ color: 'var(--soft)' }}>
+                About ${(0.9 + 0.14 * Math.max(FIRST_BAKES, wanted.length)).toFixed(2)} for around 65 ingredients and your first {Math.max(FIRST_BAKES, wanted.length)} pieces. More pieces are about 14¢ each.
+              </p>
+              {!text && (
+                <ul className="mt-7 grid gap-1">
+                  {EXAMPLES.map((e) => (
+                    <li key={e}>
+                      <button type="button" className="text-left text-[14.5px] leading-snug py-1.5 px-1 rounded hover:underline underline-offset-4" onClick={() => setText(e)}>
+                        {e}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </main>
+        ) : (
+          <>
+            {/* The cloud */}
+            <div ref={sky} className="relative shrink-0">
+              <Cloud key={mix.id} pieces={mix.pieces} picked={piece} onPick={onPick} onArrive={onArrive} />
+              {!inCloud && (
+                <p className="absolute inset-x-0 bottom-0 text-[15px] pointer-events-none text-center px-8" style={{ color: 'var(--soft)' }}>
+                  {waves.has('plan') ? 'Working out the look, the words and what to draw' : cooking ? 'Drawing your ingredients' : ''}
+                </p>
+              )}
+            </div>
+            <div className="relative z-20 flex items-center justify-center gap-1 h-9 shrink-0 text-[13px] px-3" style={{ color: 'var(--soft)' }} aria-live="polite">
+              {pickedPiece ? (
+                <div className="mix-panel flex items-center pl-3 pr-1 h-11 max-w-full" style={{ color: 'var(--ink)' }}>
+                  <span className="truncate pr-1 font-medium">{pickedPiece.name}</span>
+                  {board && chosen?.t === 'piece' && chosen.piece !== pickedPiece.id && (
+                    <button type="button" className="mix-btn" onClick={() => { changeEl(board.id, swapTo(chosen, pickedPiece)); setPiece(null) }}>
+                      Swap in
+                    </button>
+                  )}
+                  {board && (
+                    <button type="button" className="mix-btn" onClick={() => place(pickedPiece)}>
+                      Add to {boardFormat?.name.toLowerCase()}
+                    </button>
+                  )}
+                  <button type="button" className="mix-btn" onClick={() => void askFor(`more like this: ${pickedPiece.name}`, pickedPiece)}>
+                    More like it
+                  </button>
+                  <button type="button" className="mix-btn" onClick={() => toss(pickedPiece.id)}>
+                    Toss
+                  </button>
+                </div>
+              ) : inCloud > 0 ? (
+                <>
+                  <span>{inCloud} ingredients</span>
+                  {cooking && <span>· still adding {[...waves].map((w) => (w === 'add' ? 'yours' : w === 'plan' ? '' : WAVES[w].label)).filter(Boolean).join(', ')}</span>}
+                  {!cooking && missing.length > 0 && plan && (
+                    <button type="button" className="mix-btn" style={{ height: 30 }} onClick={() => missing.forEach((w) => void runWave(mix.id, plan, w, mix.pieces.filter((p) => p.role === 'photo').map((p) => p.url).slice(0, 4)))}>
+                      Add the {missing.map((w) => WAVES[w].label).join(' and ')} that didn’t come out
+                    </button>
+                  )}
+                </>
+              ) : null}
+            </div>
+
+            {/* The table */}
+            <main
+              ref={table}
+              className="mix-table"
+              onClick={(e) => {
+                if ((e.target as Element).closest('[data-keep], .mix-board')) return
+                setPick(null)
+                setMenu(null)
+              }}
+            >
+              <div ref={world} className="mix-world" style={{ width: layout.w, height: layout.h }}>
+                {plan &&
+                  fontsOk &&
+                  mix.boards.map((b) => {
+                    const f = formatOf(b.format)
+                    const at = layout.at.get(b.id)
+                    if (!f || !at) return null
+                    return (
+                      <div key={b.id} className="absolute" style={{ left: at.x, top: at.y }}>
+                        <p className="mix-label">
+                          <span className="font-semibold" style={{ color: 'var(--ink)' }}>
+                            {f.name}
+                          </span>{' '}
+                          {busy[b.id] && b.sides.length ? busy[b.id] : f.size}
+                        </p>
+                        <BoardView
+                          board={b}
+                          format={f}
+                          plan={plan}
+                          pieces={mix.pieces}
+                          facts={mix.facts}
+                          width={at.w}
+                          stack={phone}
+                          selected={pick?.board === b.id}
+                          el={pick?.board === b.id ? pick.el : null}
+                          busy={busy[b.id] ?? null}
+                          zoom={zoomNow}
+                          onSelect={onSelect}
+                          onChange={onChange}
+                        />
+                      </div>
+                    )
+                  })}
+                {!waves.has('plan') &&
+                  mix.boards.length > 0 &&
+                  layout.ghosts.map((g) => (
+                    <button key={g.key} type="button" data-keep className="mix-ghost absolute" style={{ left: g.x, top: g.y + 30, width: g.w, height: g.h }} onClick={() => void bakeBoard(mix.id, { format: g.key })} title={g.why}>
+                      <span>
+                        <span className="mix-ghost-name">{formatOf(g.key)!.name}</span>
+                        {g.w > 170 && g.h > 120 && <span className="mix-ghost-why">{g.why}</span>}
+                      </span>
+                    </button>
+                  ))}
+              </div>
+
+              {/* Over the table */}
+              <div data-keep className="absolute right-3 top-2 flex gap-1 z-10">
+                {blank && mix.boards.length > 0 && (
+                  <button type="button" className="mix-btn mix-panel" onClick={() => setMenu(menu === 'facts' ? null : 'facts')}>
+                    Add your name and phone
+                  </button>
+                )}
+                <button type="button" className="mix-btn is-icon mix-panel" onClick={() => setMenu(menu === 'sizes' ? null : 'sizes')} title="Make another piece" aria-label="Make another piece">
+                  <Plus size={18} />
+                </button>
+                <button type="button" className="mix-btn is-icon mix-panel" onClick={() => { touched.current = true; fit(true) }} title="See everything" aria-label="See everything">
+                  <Maximize2 size={16} />
+                </button>
+              </div>
+              {menu === 'sizes' && (
+                <div data-keep className="mix-panel absolute right-3 top-[52px] z-20 p-1.5 w-[250px] max-h-[calc(100%-130px)] overflow-auto" style={{ touchAction: 'pan-y' }}>
+                  {FORMATS.map((f) => (
+                    <button key={f.key} type="button" className="mix-btn w-full justify-between" disabled={!inCloud} onClick={() => { setMenu(null); void bakeBoard(mix.id, { format: f.key }) }}>
+                      {f.name}
+                      <span className="text-[12.5px] font-normal" style={{ color: 'var(--soft)' }}>{f.size}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              {menu === 'facts' && (
+                <div data-keep className="mix-panel absolute right-3 top-[52px] z-20 p-4 w-[280px] grid gap-3">
+                  {([['name', 'Business name'], ['phone', 'Phone'], ['web', 'Website']] as [keyof Facts, string][]).map(([k, label]) => (
+                    <label key={k} className="grid gap-1 text-[13px]" style={{ color: 'var(--soft)' }}>
+                      {label}
+                      <input
+                        value={mix.facts[k]}
+                        placeholder={FACT_BLANKS[k]}
+                        onChange={(e) => { const v = e.target.value.slice(0, 60); update(mix.id, (p) => ({ ...p, facts: { ...p.facts, [k]: v } })) }}
+                        className="h-10 rounded-lg px-3 text-[15px]"
+                        style={{ background: 'var(--table)' }}
+                      />
+                    </label>
+                  ))}
+                  <p className="text-[13px]" style={{ color: 'var(--soft)' }}>Every piece updates as you type.</p>
+                </div>
+              )}
+
+              {/* The one input */}
+              <div data-keep className="absolute inset-x-0 bottom-0 z-10 px-3 pointer-events-none" style={{ paddingBottom: 'max(14px, env(safe-area-inset-bottom))' }}>
+                <div className="mix-panel pointer-events-auto mx-auto max-w-[660px] flex items-end gap-1 p-1.5">
+                  {board && boardFormat ? (
+                    <>
+                      <button type="button" className="mix-btn is-icon" onClick={() => setPick(chosen ? { board: board.id, el: null } : null)} title="Done" aria-label="Done">
+                        <X size={18} />
+                      </button>
+                      {chosen?.t === 'words' ? (
+                        <textarea
+                          key={chosen.id}
+                          value={chosen.text}
+                          rows={Math.min(4, chosen.text.split('\n').length)}
+                          aria-label="These words"
+                          onFocus={() => setUndo((u) => [...u.slice(-19), mix.boards])}
+                          onChange={(e) => changeEl(board.id, { ...chosen, text: e.target.value }, false)}
+                          className="flex-1 min-w-0 resize-none text-[16px] leading-snug px-1.5 py-2"
+                        />
+                      ) : chosen ? (
+                        <span className="flex-1 min-w-0 truncate text-[15px] px-1.5 h-[38px] leading-[38px]">
+                          {chosen.t === 'piece' ? mix.pieces.find((p) => p.id === chosen.piece)?.name : 'Color shape'}
+                        </span>
+                      ) : (
+                        <textarea
+                          value={text}
+                          rows={1}
+                          onChange={(e) => setText(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && !e.shiftKey) {
+                              e.preventDefault()
+                              submit()
+                            }
+                          }}
+                          aria-label={`Change this ${boardFormat.name.toLowerCase()}`}
+                          placeholder={`Change this ${boardFormat.name.toLowerCase()}…`}
+                          disabled={!!busy[board.id]}
+                          className="flex-1 min-w-0 resize-none text-[16px] leading-snug px-1.5 py-2"
+                        />
+                      )}
+                      {chosen?.t === 'piece' && (
+                        <button type="button" className="mix-btn" onClick={swap}>
+                          <Replace size={17} aria-hidden /> Swap
+                        </button>
+                      )}
+                      {chosen ? (
+                        <button type="button" className="mix-btn is-icon" onClick={() => dropEl(board.id, chosen.id)} title="Take it off" aria-label="Take it off">
+                          <Trash2 size={17} />
+                        </button>
+                      ) : text.trim() ? (
+                        <button type="button" className="mix-btn is-icon is-main" onClick={submit} aria-label="Change it">
+                          <ArrowUp size={19} />
+                        </button>
+                      ) : (
+                        <>
+                          <button type="button" className="mix-btn" disabled={!!busy[board.id]} onClick={() => void bakeBoard(mix.id, { format: board.format, board: board.id })}>
+                            <RefreshCw size={16} aria-hidden /> Bake again
+                          </button>
+                          <div className="relative">
+                            <button type="button" className="mix-btn is-icon" disabled={exporting || !board.sides.length} onClick={() => setMenu(menu === 'download' ? null : 'download')} title="Download" aria-label="Download" aria-expanded={menu === 'download'}>
+                              <Download size={17} />
+                            </button>
+                            {menu === 'download' && (
+                              <div className="mix-panel absolute right-0 bottom-[48px] p-1.5 w-[230px]">
+                                <button type="button" className="mix-btn w-full" onClick={() => downloadBoard(board, false)}>
+                                  {boardFormat.spec ? 'Print PDF, with bleed' : 'PNG, ready to post'}
+                                </button>
+                                <button type="button" className="mix-btn w-full" onClick={() => downloadBoard(board, true)}>
+                                  SVG, to keep editing
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            className="mix-btn is-icon"
+                            title="Remove this piece"
+                            aria-label="Remove this piece"
+                            onClick={() => {
+                              setUndo((u) => [...u.slice(-19), mix.boards])
+                              update(mix.id, (p) => ({ ...p, boards: p.boards.filter((b) => b.id !== board.id) }))
+                              setPick(null)
+                            }}
+                          >
+                            <Trash2 size={17} />
+                          </button>
+                        </>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      {fileButton}
+                      <textarea
+                        value={text}
+                        rows={1}
+                        onChange={(e) => setText(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && !e.shiftKey) {
+                            e.preventDefault()
+                            submit()
+                          }
+                        }}
+                        aria-label="Add to the cloud"
+                        placeholder="Add an ingredient: more splashes, a golden retriever…"
+                        disabled={!plan || waves.has('add')}
+                        className="flex-1 min-w-0 resize-none text-[16px] leading-snug px-1 py-2"
+                      />
+                      <button type="button" className="mix-btn is-icon is-main" disabled={!text.trim() || !plan || waves.has('add')} onClick={submit} aria-label="Add it">
+                        <ArrowUp size={19} />
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            </main>
+          </>
+        )}
+
+        {notice && (
+          <div role="status" className="fixed left-1/2 -translate-x-1/2 bottom-24 z-50 w-[min(480px,calc(100vw-32px))] rounded-xl px-4 py-3 text-[14.5px]" style={{ background: 'var(--ink)', color: '#fff' }}>
+            {notice}
+          </div>
+        )}
+      </div>
+      <canvas ref={dustEl} className="mix-dust" aria-hidden />
+    </div>
+  )
+}

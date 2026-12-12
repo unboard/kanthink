@@ -1,0 +1,306 @@
+/*
+ * The Mix: a pale sky of ingredients over a worktable. The chrome stays gray on purpose;
+ * the one strong color is taken from the campaign itself once there is one.
+ */
+
+.mix {
+  --sky: #d9e2e6;
+  --table: #eceeec;
+  --sheet: #ffffff;
+  --ink: #182023;
+  --soft: #5d6a6d;
+  --line: rgba(24, 32, 35, 0.14);
+  --pop: #d8432a;
+  --pop-ink: #ffffff;
+
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: linear-gradient(var(--sky), #e6ebec 38%, var(--table) 46%);
+  color: var(--ink);
+  font-family: var(--font-print), ui-sans-serif, system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  overscroll-behavior: none;
+}
+
+.mix button,
+.mix a {
+  touch-action: manipulation;
+}
+.mix :focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+
+.mix-dust {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  pointer-events: none;
+  z-index: 40;
+}
+
+.mix-btn {
+  height: 38px;
+  padding: 0 14px;
+  border-radius: 10px;
+  font-size: 14px;
+  font-weight: 550;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+  color: var(--ink);
+}
+.mix-btn:hover {
+  background: rgba(24, 32, 35, 0.07);
+}
+.mix-btn:disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+.mix-btn.is-main {
+  background: var(--pop);
+  color: var(--pop-ink);
+}
+.mix-btn.is-main:hover {
+  filter: brightness(0.94);
+}
+.mix-btn.is-icon {
+  width: 38px;
+  padding: 0;
+  justify-content: center;
+}
+
+.mix-panel {
+  background: var(--sheet);
+  border-radius: 16px;
+  box-shadow: 0 1px 2px rgba(24, 32, 35, 0.1), 0 12px 32px -12px rgba(24, 32, 35, 0.35);
+}
+
+/* The cloud */
+
+.mix-cloud {
+  position: relative;
+  flex: 0 0 auto;
+  height: clamp(190px, 33vh, 380px);
+  overflow: auto hidden;
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+}
+.mix-cloud::-webkit-scrollbar {
+  display: none;
+}
+.mix-cloud-field {
+  position: relative;
+  height: 100%;
+}
+.mix-piece {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transition: transform 0.9s cubic-bezier(0.22, 0.8, 0.24, 1), opacity 0.25s;
+}
+.mix-piece.is-dim {
+  opacity: 0.35;
+}
+.mix-piece img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  transition: scale 0.2s;
+  user-select: none;
+}
+.mix-piece:hover img {
+  scale: 1.14;
+}
+.mix-piece.is-picked {
+  z-index: 5;
+}
+.mix-piece.is-picked img {
+  scale: 1.3;
+}
+.mix-bob {
+  display: block;
+  width: 100%;
+  height: 100%;
+  animation: mix-bob 9s ease-in-out infinite alternate;
+}
+@keyframes mix-bob {
+  from {
+    transform: translate3d(-3px, -5px, 0);
+  }
+  to {
+    transform: translate3d(3px, 6px, 0);
+  }
+}
+.mix-condense {
+  animation: mix-condense 1.25s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+}
+@keyframes mix-condense {
+  0%,
+  62% {
+    opacity: 0;
+    scale: 0.82;
+  }
+  100% {
+    opacity: 1;
+    scale: 1;
+  }
+}
+
+/* The table */
+
+.mix-table {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  touch-action: none;
+  cursor: grab;
+  user-select: none;
+}
+.mix-table.is-panning {
+  cursor: grabbing;
+}
+.mix-world {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+}
+.mix-board {
+  position: relative;
+  background: var(--sheet);
+  box-shadow: 0 1px 2px rgba(24, 32, 35, 0.16), 0 14px 30px -18px rgba(24, 32, 35, 0.5);
+  cursor: pointer;
+}
+.mix-board.is-shaped {
+  background: none;
+  box-shadow: none;
+  filter: drop-shadow(0 6px 10px rgba(24, 32, 35, 0.22));
+}
+.mix-board.is-empty {
+  background: rgba(255, 255, 255, 0.5);
+  box-shadow: inset 0 0 0 1.5px var(--line);
+  filter: none;
+  cursor: default;
+}
+.mix-board.is-on {
+  outline: 2px solid var(--ink);
+  outline-offset: 4px;
+}
+.mix-board svg {
+  display: block;
+}
+.mix-board.is-baking [data-el] {
+  opacity: 0;
+}
+.mix-board.is-baking [data-el].is-landed {
+  opacity: 1;
+  transition: opacity 0.22s;
+}
+
+.mix-label {
+  height: 30px;
+  display: flex;
+  align-items: flex-end;
+  gap: 0.5em;
+  padding-bottom: 7px;
+  white-space: nowrap;
+  line-height: 1;
+  color: var(--soft);
+  font-size: calc(14px * min(var(--iz, 1), 2));
+}
+.mix-ghost-name {
+  display: block;
+  font-weight: 600;
+  font-size: calc(15px * min(var(--iz, 1), 1.6));
+}
+.mix-ghost-why {
+  display: block;
+  margin-top: 2px;
+  line-height: 1.3;
+  font-size: calc(13px * min(var(--iz, 1), 1.6));
+}
+.mix-mail {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  border: 1.5px dashed rgba(24, 32, 35, 0.22);
+  color: rgba(24, 32, 35, 0.45);
+  font-size: 13px;
+  pointer-events: none;
+}
+
+.mix-ghost {
+  display: grid;
+  place-items: center;
+  text-align: center;
+  padding: 10px;
+  border: 1.5px dashed rgba(24, 32, 35, 0.28);
+  color: var(--soft);
+  transition: background 0.15s, color 0.15s;
+}
+.mix-ghost:hover {
+  background: rgba(255, 255, 255, 0.75);
+  color: var(--ink);
+}
+
+.mix-sel {
+  position: absolute;
+  outline: 2px solid var(--pop);
+  outline-offset: 3px;
+  pointer-events: none;
+}
+.mix-grip {
+  position: absolute;
+  right: -14px;
+  bottom: -14px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--sheet);
+  border: 2px solid var(--pop);
+  pointer-events: auto;
+  cursor: nwse-resize;
+  touch-action: none;
+}
+
+.mix textarea,
+.mix input {
+  background: transparent;
+  outline: none;
+  color: var(--ink);
+}
+.mix textarea:focus-visible,
+.mix input:focus-visible {
+  outline: none;
+}
+.mix-panel:focus-within:has(textarea:focus-visible) {
+  box-shadow: 0 0 0 2px var(--ink), 0 12px 32px -12px rgba(24, 32, 35, 0.35);
+}
+.mix textarea::placeholder,
+.mix input::placeholder {
+  color: #7a8688;
+}
+
+@media (max-width: 640px) {
+  .mix-cloud {
+    height: 27vh;
+    min-height: 170px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mix-bob,
+  .mix-condense {
+    animation: none;
+  }
+  .mix-piece {
+    transition: none;
+  }
+}

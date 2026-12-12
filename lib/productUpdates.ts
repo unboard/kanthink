@@ -35,6 +35,13 @@ export const PRODUCT_UPDATE_KIND_LABELS: Record<ProductUpdateKind, string> = {
 
 export const PRODUCT_UPDATES: ProductUpdate[] = [
   {
+    id: 'the-mix',
+    date: '2026-12-12',
+    kind: 'capability',
+    title: 'The Mix: one prompt, a whole marketing pack',
+    body: 'Say what you’re promoting and get a cloud of about 65 matching ingredients, then postcards, signs, stories and ads each made from them in their own way. Open it at /mix or from the print studio.',
+  },
+  {
     id: 'theater-build-and-costs',
     date: '2026-12-11',
     kind: 'capability',
