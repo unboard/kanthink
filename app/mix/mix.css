@@ -76,6 +76,16 @@
   justify-content: center;
 }
 
+/* Only where there's a camera in the hand. */
+.mix-btn.mix-camera {
+  display: none;
+}
+@media (pointer: coarse) {
+  .mix-btn.mix-camera {
+    display: inline-flex;
+  }
+}
+
 .mix-panel {
   background: var(--sheet);
   border-radius: 16px;
@@ -281,7 +291,7 @@
 .mix input:focus-visible {
   outline: none;
 }
-.mix-panel:focus-within:has(textarea:focus-visible) {
+.mix-panel:focus-within:has(textarea:focus-visible, input[inputmode='url']:focus-visible) {
   box-shadow: 0 0 0 2px var(--ink), 0 12px 32px -12px rgba(24, 32, 35, 0.35);
 }
 .mix textarea::placeholder,

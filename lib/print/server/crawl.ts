@@ -1,3 +1,4 @@
+import { lookup } from 'node:dns/promises'
 import * as cheerio from 'cheerio'
 import { isBlockedUrl } from '@/lib/web/tools'
 import { extractPalette, normalizeHex } from '../palette'
@@ -19,9 +20,21 @@ export interface CrawlResult {
   email?: string
   address?: string
   images: string[]
+  /** The page's own headings and sentences, in order. */
+  text?: string
+  /** Google Fonts the page loads. */
+  fonts?: string[]
 }
 
 const UA = 'Mozilla/5.0 (compatible; KanthinkPrint/1.0; +https://kanthink.com)'
+
+/** An address inside a private network, however a public name got there. */
+const PRIVATE_IP = /^(0\.|10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|::|64:ff9b:|f[cd]|fe[89ab])/i
+
+async function assertPublicHost(url: string) {
+  const found = await lookup(new URL(url).hostname.replace(/^\[|\]$/g, ''), { all: true })
+  if (found.some((a) => PRIVATE_IP.test(a.address))) throw new Error('This address is not accessible')
+}
 
 /** Fetch with every redirect hop checked against the SSRF rules. */
 export async function safeFetch(url: string, opts: { maxBytes: number; accept: string; timeoutMs?: number }): Promise<{ body: Buffer; type: string; finalUrl: string }> {
@@ -29,6 +42,7 @@ export async function safeFetch(url: string, opts: { maxBytes: number; accept: s
   for (let hop = 0; hop < 5; hop++) {
     const check = isBlockedUrl(current)
     if (check.blocked) throw new Error(check.reason ?? 'Blocked address')
+    await assertPublicHost(current)
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 10000)
     try {
@@ -156,7 +170,11 @@ function parsePage(html: string, base: string): CrawlResult & { contactUrl?: str
   }
   addLogo(abs(ldString(org?.logo)))
   $('header img, nav img, [class*="logo" i] img, img[class*="logo" i], img[id*="logo" i], img[alt*="logo" i], img[src*="logo" i]').each((_, el) => {
-    addLogo(abs($(el).attr('src') ?? $(el).attr('data-src')))
+    const widest = ($(el).attr('srcset') ?? '')
+      .split(/,\s+/)
+      .map((s) => s.trim().split(/\s+/))
+      .sort((a, b) => parseFloat(b[1] ?? '0') - parseFloat(a[1] ?? '0'))[0]?.[0]
+    addLogo(abs(widest || ($(el).attr('src') ?? $(el).attr('data-src'))))
   })
   // Inline SVG logos have no URL; carry them as a data URL and rasterize on import.
   const inlineSvg = $('[class*="logo" i] svg, a[href="/"] svg').first()
@@ -189,7 +207,8 @@ function parsePage(html: string, base: string): CrawlResult & { contactUrl?: str
   const colors: string[] = []
   const theme = normalizeHex($('meta[name="theme-color"]').attr('content') ?? '')
   if (theme) colors.push(theme)
-  const css = $('style').text() + ' ' + $('[style]').toArray().map((el) => $(el).attr('style')).join(' ')
+  // WordPress ships the same twelve preset colors on every site; they aren't this one's.
+  const css = ($('style').text() + ' ' + $('[style]').toArray().map((el) => $(el).attr('style')).join(' ')).replace(/--wp--preset--[^;}]+/g, '')
   const counts = new Map<string, number>()
   for (const m of css.matchAll(/#([0-9a-f]{6}|[0-9a-f]{3})\b/gi)) {
     const hex = normalizeHex(m[0])
@@ -205,7 +224,16 @@ function parsePage(html: string, base: string): CrawlResult & { contactUrl?: str
 
   const tel = $('a[href^="tel:"]').first().attr('href')?.replace(/^tel:/, '')
   const mail = $('a[href^="mailto:"]').first().attr('href')?.replace(/^mailto:/, '').split('?')[0]
+  const fonts = $('link[href*="fonts.googleapis.com"]')
+    .toArray()
+    .flatMap((el) => [...($(el).attr('href') ?? '').matchAll(/family=([^&:]+)/g)].flatMap((m) => decodeURIComponent(m[1].replace(/\+/g, ' ')).split('|')))
   $('script, style, noscript').remove()
+  const lines = new Set<string>()
+  $('h1, h2, h3, h4, p, li, blockquote').each((_, el) => {
+    if ($(el).closest('nav, footer, [class*="cookie" i]').length) return
+    const line = $(el).text().replace(/\s+/g, ' ').trim()
+    if (line.length > 3 && line.length < 400) lines.add(line)
+  })
   const text = $('body').text().replace(/\s+/g, ' ')
 
   const title = $('title').first().text().trim()
@@ -229,6 +257,8 @@ function parsePage(html: string, base: string): CrawlResult & { contactUrl?: str
     email: (typeof org?.email === 'string' ? org.email : undefined) ?? mail ?? text.match(EMAIL_RE)?.[0],
     address: ldAddress(org?.address) ?? ($('address').first().text().replace(/\s+/g, ' ').trim() || undefined),
     images: images.slice(0, 10),
+    text: [...lines].join('\n').slice(0, 5000),
+    fonts: [...new Set(fonts)].slice(0, 4),
     contactUrl: abs(contactHref),
   }
 }

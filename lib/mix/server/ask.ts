@@ -46,3 +46,7 @@ export const O = (properties: Record<string, Schema>, required = Object.keys(pro
 })
 
 export const str = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '')
+
+/** What someone's picture is, said the same way to every model that sorts them. */
+export const PICTURE_ROLES =
+  'logo: their own logo. photo: a photo of their own work, place, people or product, good enough to print. object: a product or thing already cut out. inspiration: something noticed out in the world (a wall, a plant, a sign, a poster, a texture) or a casual snapshot: worth taking from, not worth printing. junk: an icon, badge, screenshot, banner full of words, or stock filler'

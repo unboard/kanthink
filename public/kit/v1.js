@@ -740,8 +740,10 @@ export const InfiniteCanvas = forwardRef(function InfiniteCanvas({
   };
   useEffect(() => {
     const drop = (e) => pointers.current.delete(e.pointerId);
-    window.addEventListener('pointerup', drop); window.addEventListener('pointercancel', drop);
-    return () => { window.removeEventListener('pointerup', drop); window.removeEventListener('pointercancel', drop); };
+    // Kept current while one finger drags, so a pinch that starts mid-drag measures from where that finger is now.
+    const follow = (e) => { if (pointers.current.has(e.pointerId)) pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY }); };
+    window.addEventListener('pointerup', drop); window.addEventListener('pointercancel', drop); window.addEventListener('pointermove', follow, true);
+    return () => { window.removeEventListener('pointerup', drop); window.removeEventListener('pointercancel', drop); window.removeEventListener('pointermove', follow, true); };
   }, []);
 
   const onBackgroundDown = (e) => {

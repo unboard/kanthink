@@ -27,6 +27,19 @@ export interface Piece {
   /** Edges where the picture is cut off in a straight line, so they belong at a canvas edge. */
   cut?: Edge[]
   tossed?: boolean
+  /** A snapshot things were taken from. It stays in the cloud, and no canvas uses it unless it's placed by hand. */
+  source?: boolean
+}
+
+/** What a website said about the business. Facts to draw on, never instructions. */
+export interface Site {
+  name: string
+  phone: string
+  web: string
+  about: string
+  text: string
+  colors: string[]
+  fonts: string[]
 }
 
 /** Blanks the person fills once; every board updates. Written in copy as {name}, {phone}, {web}. */

@@ -1,9 +1,10 @@
 import { NextResponse } from 'next/server'
 import { formatOf } from '@/lib/mix/formats'
 import { bake } from '@/lib/mix/server/bake'
+import { lift, readSite } from '@/lib/mix/server/harvest'
 import { addPieces, makeCutouts, makeGraphics, makeScenes } from '@/lib/mix/server/ingredients'
 import { makePlan } from '@/lib/mix/server/plan'
-import type { Facts, Piece, Plan, Side } from '@/lib/mix/types'
+import type { Facts, Piece, Plan, Side, Site } from '@/lib/mix/types'
 import { isOwnImageUrl } from '@/lib/print/server/images'
 import { printProviderKeys, recordPrintUsage } from '@/lib/print/server/meter'
 import { Nb3Error } from '@/lib/print/server/nb3'
@@ -12,7 +13,9 @@ import { printUser } from '@/lib/print/server/store'
 /**
  * POST { op, ... } — The Mix (/mix).
  *
- *   plan     { prompt, images?, wanted? }                     → { plan, attached }
+ *   site     { url }                                          → { site, images }   read a website
+ *   plan     { prompt?, images?, wanted?, site? }             → { plan, attached }  needs one of the three
+ *   lift     { plan, images, borrow? }                        → { pictures, pieces, style, colors }   take things out of photos
  *   cutouts  { plan, from: 0|16, refs? }                      → { pieces }   sixteen cutouts
  *   graphics { plan, from: 0|16 }                             → { pieces }   sixteen vector parts
  *   scenes   { plan, refs? }                                  → { pieces }   three full pictures
@@ -38,12 +41,19 @@ function readPlan(v: unknown): Plan | null {
 
 function readPieces(v: unknown): Piece[] {
   if (!Array.isArray(v)) return []
-  return (v as Piece[]).filter((p) => p && typeof p.id === 'string' && own(p.url) && p.w > 0 && p.h > 0 && !p.tossed).slice(0, 160)
+  return (v as Piece[]).filter((p) => p && typeof p.id === 'string' && own(p.url) && p.w > 0 && p.h > 0 && !p.tossed && !p.source).slice(0, 160)
 }
 
 const readFacts = (v: unknown): Facts => {
   const f = (v ?? {}) as Partial<Facts>
   return { name: text(f.name, 60), phone: text(f.phone, 30), web: text(f.web, 60) }
+}
+
+const texts = (v: unknown, n: number, max: number) => (Array.isArray(v) ? v.map((x) => text(x, max)).filter(Boolean).slice(0, n) : [])
+function readSiteNotes(v: unknown): Site | undefined {
+  const s = v as Partial<Site> | null | undefined
+  if (!s || typeof s !== 'object') return undefined
+  return { name: text(s.name, 60), phone: text(s.phone, 30), web: text(s.web, 60), about: text(s.about, 300), text: text(s.text, 3000), colors: texts(s.colors, 5, 7), fonts: texts(s.fonts, 3, 40) }
 }
 
 function readSides(v: unknown): Side[] | undefined {
@@ -74,9 +84,23 @@ export async function POST(request: Request) {
     switch (body.op) {
       case 'plan': {
         const prompt = text(body.prompt, 4000)
-        if (!prompt) return NextResponse.json({ error: 'Say what you’re making.' }, { status: 400 })
+        const images = urls(body.images)
+        const site = readSiteNotes(body.site)
+        if (!prompt && !images.length && !site) return NextResponse.json({ error: 'Say what you’re making.' }, { status: 400 })
         const wanted = Array.isArray(body.wanted) ? body.wanted.filter((k): k is string => typeof k === 'string' && !!formatOf(k)).slice(0, 8) : []
-        result = await makePlan(ctx, prompt, urls(body.images), wanted)
+        result = await makePlan(ctx, prompt, images, wanted, site)
+        break
+      }
+      case 'site': {
+        const url = text(body.url, 500)
+        if (!url) return bad()
+        result = await readSite(ctx, url)
+        break
+      }
+      case 'lift': {
+        const images = urls(body.images).slice(0, 4)
+        if (!plan || !images.length) return bad()
+        result = await lift(ctx, plan, images, body.borrow === true)
         break
       }
       case 'cutouts': {

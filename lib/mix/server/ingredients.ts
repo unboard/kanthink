@@ -51,7 +51,7 @@ async function cutEdges(png: Buffer): Promise<Edge[]> {
   return out
 }
 
-async function keep(ctx: Ctx, png: Buffer, piece: { name: string; role: Role; svg?: string }): Promise<Piece> {
+export async function keep(ctx: Ctx, png: Buffer, piece: { name: string; role: Role; svg?: string }): Promise<Piece> {
   const s = await storeImage(png, ctx.userId, 'assets')
   return {
     id: nanoid(6),
@@ -81,6 +81,31 @@ async function inkBox(png: Buffer): Promise<{ left: number; top: number; width: 
     if (y > y1) y1 = y
   }
   return x1 < x0 ? null : { left: x0, top: y0, width: x1 - x0 + 1, height: y1 - y0 + 1 }
+}
+
+/**
+ * The model's soft edge pixels carry a little of the white they were drawn on, which
+ * shows as a pale hairline on a dark canvas. Each takes the color of the solid paint
+ * beside it instead. Smoke and dust, with nothing solid beside them, stay as they are.
+ */
+export function cleanEdges(data: Buffer, width: number, height: number) {
+  const solid = (i: number) => data[i + 3] >= 250
+  for (let y = 0; y < height; y++)
+    for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * 4
+      if (data[i + 3] < 1 || solid(i)) continue
+      let n = 0
+      const sum = [0, 0, 0]
+      for (let r = 1; r <= 3 && !n; r++)
+        for (let yy = Math.max(0, y - r); yy <= Math.min(height - 1, y + r); yy++)
+          for (let xx = Math.max(0, x - r); xx <= Math.min(width - 1, x + r); xx++) {
+            const j = (yy * width + xx) * 4
+            if (!solid(j)) continue
+            n++
+            for (let c = 0; c < 3; c++) sum[c] += data[j + c]
+          }
+      if (n) for (let c = 0; c < 3; c++) data[i + c] = Math.round(sum[c] / n)
+    }
 }
 
 /**
@@ -159,6 +184,7 @@ export async function cutSheet(png: Buffer, grid: number): Promise<{ cell: numbe
         const p = Math.min(n - 1, Math.floor(((y + top) / H) * n)) * n + Math.min(n - 1, Math.floor(((x + left) / W) * n))
         if (data[i] < EMPTY || !label[p] || cellOf[label[p]] !== cell) data[i] = 0
       }
+    cleanEdges(data, width, height)
     const whole = await sharp(data, { raw: { width, height, channels: 4 } }).png().toBuffer()
     const b = await inkBox(whole)
     if (b) out.push({ cell, png: await sharp(whole).extract(b).png().toBuffer() })
@@ -178,12 +204,15 @@ async function refs(urls: string[]): Promise<Nb3Part[]> {
   )
 }
 
-/** Up to sixteen matching cutouts from one call. */
-export async function makeCutouts(ctx: Ctx, plan: Pick<Plan, 'style' | 'palette'>, items: Item[], refUrls: string[] = []): Promise<{ pieces: Piece[]; cents: number }> {
+/**
+ * Up to sixteen matching cutouts from one call. With `real`, they are the actual things in
+ * the attached photos, lifted out looking as they do there, rather than drawn in the look.
+ */
+export async function makeCutouts(ctx: Ctx, plan: Pick<Plan, 'style' | 'palette'>, items: Item[], refUrls: string[] = [], real = false): Promise<{ pieces: Piece[]; cents: number }> {
   const grid = items.length > 9 ? 4 : items.length > 4 ? 3 : items.length > 1 ? 2 : 1
   const text = `A sheet of ${items.length} separate design pieces isolated on a transparent background, in a ${grid} by ${grid} grid, left to right, top to bottom, one piece centered in each cell. Wide empty space around every piece: nothing touches, overlaps or reaches the edge of its cell. Every piece is whole, with its own complete silhouette: never cropped by a straight edge. No shadows on the ground, no frames, no panels, no captions, no words or letters anywhere.
-${look(plan)}
-${refUrls.length ? 'The attached pictures are the client’s own. Where a piece shows the same thing, match it.\n' : ''}The pieces, in order:
+${real ? 'Every piece is a real thing in the attached photographs, lifted out of them: the same individual object, with its true shape, colors, material, wear and the angle it was shot from, still a photograph and not a drawing. Where something in front hid part of it, finish it naturally. Clean edges, nothing of its old background left around or inside it.' : look(plan)}
+${real ? '' : refUrls.length ? 'The attached pictures are the client’s own. Where a piece shows the same thing, match it.\n' : ''}The pieces, in order:
 ${items.map((it, i) => `${i + 1}. ${it.describe || it.name}`).join('\n')}`
   const r = await nb3(
     ctx.apiKey,

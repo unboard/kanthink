@@ -3,12 +3,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { signIn, useSession } from 'next-auth/react'
-import { ArrowUp, ChevronDown, Download, ImagePlus, Maximize2, Plus, RefreshCw, Replace, Trash2, Undo2, X } from 'lucide-react'
+import { ArrowUp, Camera, ChevronDown, Download, Globe, ImagePlus, Maximize2, Plus, RefreshCw, Replace, Trash2, Undo2, X } from 'lucide-react'
 import { api, shortId, uploadImage } from '@/components/print/api'
 import { buildPrintPdf } from '@/lib/print/pdf'
 import { loadFonts, look, mend, sideImage, sideVector, sized } from '@/lib/mix/browser'
 import { FORMATS, formatOf } from '@/lib/mix/formats'
-import { FACT_BLANKS, type Board, type El, type Facts, type MixProject, type Piece, type PieceEl, type Plan, type Role, type Side } from '@/lib/mix/types'
+import { FACT_BLANKS, type Board, type El, type Facts, type MixProject, type Piece, type PieceEl, type Plan, type Role, type Side, type Site } from '@/lib/mix/types'
 import { zip } from '@/lib/mix/zip'
 import { BoardView } from './BoardView'
 import { Cloud } from './Cloud'
@@ -66,6 +66,19 @@ function loudest(plan: Plan): string {
 }
 
 type Attach = { id: string; url: string; w: number; h: number; alpha: boolean }
+type Wait = Wave | 'plan' | 'add' | 'site' | 'lift'
+const WAITING: Record<Exclude<Wait, Wave>, string> = { plan: '', add: 'yours', site: 'what’s on the website', lift: 'things from your pictures' }
+type Sorted = { name: string; role: Role | 'inspiration' | 'junk' }
+/** A whole message that is just a web address. */
+const ADDRESS = /^(https?:\/\/)?([a-z0-9-]+\.)+[a-z]{2,}(\/\S*)?$/i
+
+/** Their pictures as pieces. Snapshots stay in the cloud to look at; canvases use what was taken out of them. */
+const asPieces = (pics: Attach[], sorted: Sorted[]): Piece[] =>
+  pics.flatMap((a, i) => {
+    const s = sorted[i] ?? { name: 'Your picture', role: 'photo' }
+    if (s.role === 'junk') return []
+    return [{ id: shortId(), name: s.name, role: s.role === 'inspiration' ? 'photo' : s.role, url: a.url, w: a.w, h: a.h, ...(a.alpha ? {} : { opaque: true }), ...(s.role === 'inspiration' ? { source: true } : {}) }]
+  })
 type Pick = { board: string; el: string | null } | null
 
 export function MixStudio() {
@@ -74,13 +87,16 @@ export function MixStudio() {
   const [others, setOthers] = useState<MixProject[]>([])
   const [ready, setReady] = useState(false)
   const [fontsFor, setFontsFor] = useState<string | null>(null)
-  const [waves, setWaves] = useState<Set<Wave | 'plan' | 'add'>>(new Set())
+  const [waves, setWaves] = useState<Set<Wait>>(new Set())
   const [missing, setMissing] = useState<Wave[]>([])
   const [busy, setBusy] = useState<Record<string, string>>({})
   const [pick, setPick] = useState<Pick>(null)
   const [piece, setPiece] = useState<string | null>(null)
   const [text, setText] = useState('')
   const [attached, setAttached] = useState<Attach[]>([])
+  const [site, setSite] = useState('')
+  /** Photos just brought to an open mix, waiting to hear what they're for. */
+  const [snaps, setSnaps] = useState<Attach[]>([])
   const [uploading, setUploading] = useState(false)
   const [wanted, setWanted] = useState<string[]>([])
   const [choosing, setChoosing] = useState(false)
@@ -130,6 +146,7 @@ export function MixStudio() {
     setUndo([])
     setMenu(null)
     setText('')
+    setSnaps([])
     setMissing(p?.plan && p.pieces.length < 20 ? (Object.keys(WAVES) as Wave[]) : [])
     window.history.replaceState(null, '', p ? `/mix?m=${p.id}` : '/mix')
   }, [])
@@ -154,6 +171,12 @@ export function MixStudio() {
     }
   }, [])
 
+  // The first screen offers what's already started, as it is now.
+  const open = !!mix
+  useEffect(() => {
+    if (!open) listMixes().then(setOthers)
+  }, [open])
+
   const plan = mix?.plan
   useEffect(() => {
     if (!plan) return
@@ -174,7 +197,7 @@ export function MixStudio() {
   // The cloud
   // -------------------------------------------------------------------------
 
-  const working = (w: Wave | 'plan' | 'add', on: boolean) =>
+  const working = (w: Wait, on: boolean) =>
     setWaves((s) => {
       const n = new Set(s)
       if (on) n.add(w)
@@ -297,27 +320,69 @@ export function MixStudio() {
     [fly, say, update],
   )
 
+  const liftFrom = useCallback(
+    async (id: string, plan: Plan, images: string[], borrow = false) => {
+      working('lift', true)
+      try {
+        const r = await call<{ pictures: Sorted[]; pieces: Piece[]; style: string; colors: Plan['palette'] }>({ op: 'lift', plan, images: images.slice(0, 4), borrow })
+        addTo(id, r.pieces, r.cents)
+        return r
+      } catch (e) {
+        say(errText(e))
+        return null
+      } finally {
+        working('lift', false)
+      }
+    },
+    [addTo, say],
+  )
+
   const begin = useCallback(async () => {
-    const prompt = text.trim()
-    if (!prompt) return
+    const typed = text.trim()
+    const address = site.trim()
+    if (!typed && !address && !attached.length) return
     const t = Date.now()
-    const p: MixProject = { id: shortId(), prompt, pieces: [], boards: [], facts: { name: '', phone: '', web: '' }, cents: 0, createdAt: t, updatedAt: t }
-    const pics = attached
+    const p: MixProject = { id: shortId(), prompt: typed || address || 'From your pictures', pieces: [], boards: [], facts: { name: '', phone: '', web: '' }, cents: 0, createdAt: t, updatedAt: t }
+    const yours = attached
     show(p)
     saveMix(p)
     setAttached([])
+    setSite('')
     setChoosing(false)
-    working('plan', true)
+    working(address ? 'site' : 'plan', true)
     try {
-      const r = await call<{ plan: Plan; attached: { name: string; role: Role }[] }>({ op: 'plan', prompt, images: pics.map((a) => a.url), wanted })
+      let about: Site | undefined
+      let pics = yours
+      if (address) {
+        try {
+          const r = await call<{ site: Site; images: Omit<Attach, 'id'>[] }>({ op: 'site', url: address })
+          about = r.site
+          pics = [...yours, ...r.images.map((i) => ({ ...i, id: shortId() }))].slice(0, 6)
+        } catch (e) {
+          if (!typed && !yours.length) throw e
+          say(`${errText(e)} Making it from the rest.`)
+        }
+        working('plan', true)
+        working('site', false)
+      }
+      const r = await call<{ plan: Plan; attached: Sorted[] }>({ op: 'plan', prompt: typed, images: pics.map((a) => a.url), wanted, site: about })
       setWanted([])
-      const mine: Piece[] = pics.map((a, i) => ({ id: shortId(), name: r.attached[i]?.name ?? 'Your picture', role: r.attached[i]?.role ?? 'photo', url: a.url, w: a.w, h: a.h, ...(a.alpha ? {} : { opaque: true }) }))
-      update(p.id, (x) => ({ ...x, plan: r.plan, facts: r.plan.facts, pieces: mine, cents: r.cents }))
+      const mine = asPieces(pics, r.attached)
+      const facts = { name: r.plan.facts.name || about?.name || '', phone: r.plan.facts.phone || about?.phone || '', web: r.plan.facts.web || about?.web || '' }
+      const brief = [
+        typed,
+        about && `From their website, as facts only: ${[about.name, about.about, about.text.slice(0, 1800)].filter(Boolean).join('\n')}`,
+        !typed && !about && `A collection gathered from pictures of ${r.attached.map((a) => a.name).join(', ')}. There is no business yet, so don’t invent one.`,
+      ]
+      update(p.id, (x) => ({ ...x, prompt: brief.filter(Boolean).join('\n\n'), plan: r.plan, facts, pieces: mine, cents: r.cents }))
       const refs = mine.filter((m) => m.role !== 'logo').map((m) => m.url)
+      const photos = mine.filter((m) => m.opaque && m.role === 'photo').map((m) => m.url).slice(0, 4)
+      if (photos.length) void liftFrom(p.id, r.plan, photos)
       const cut = Promise.all([runWave(p.id, r.plan, 'cutouts', refs), runWave(p.id, r.plan, 'more', refs)])
       const rest = Promise.all([runWave(p.id, r.plan, 'graphics', []), runWave(p.id, r.plan, 'marks', []), runWave(p.id, r.plan, 'scenes', refs)])
       working('plan', false)
-      const keys = r.plan.formats.map((f) => f.key).slice(0, Math.max(FIRST_BAKES, wanted.length))
+      // Pictures alone are a collection. With nothing to promote yet, canvases wait to be asked for.
+      const keys = r.plan.formats.map((f) => f.key).slice(0, typed || about ? Math.max(FIRST_BAKES, wanted.length) : wanted.length)
       // The first canvas starts as soon as there's enough to bake with; the rest get the whole cloud.
       await cut
       if ((live.current?.pieces.length ?? 0) > 5 && keys[0]) bakeBoard(p.id, { format: keys[0] })
@@ -329,13 +394,85 @@ export function MixStudio() {
       if (!live.current?.plan && live.current?.id === p.id) {
         deleteMix(p.id)
         show(null)
-        setText(prompt)
-        setAttached(pics)
+        setText(typed)
+        setSite(address)
+        setAttached(yours)
       }
     } finally {
       working('plan', false)
+      working('site', false)
     }
-  }, [attached, bakeBoard, runWave, say, show, text, update, wanted])
+  }, [attached, bakeBoard, liftFrom, runWave, say, show, site, text, update, wanted])
+
+  // -------------------------------------------------------------------------
+  // Adding to a mix that already has a look
+  // -------------------------------------------------------------------------
+
+  /** Take what's good out of pictures, and let the mix pick up a little of them. */
+  const gather = async (id: string, pics: Attach[]) => {
+    const p = live.current
+    if (!p?.plan || p.id !== id || !pics.length) return
+    const r = await liftFrom(id, p.plan, pics.map((a) => a.url), true)
+    if (!r) return
+    addTo(id, asPieces(pics, r.pictures), 0)
+    update(id, (x) => {
+      if (!x.plan) return x
+      const { style, palette } = x.plan
+      const fresh = r.colors.filter((c) => !palette.some((o) => o.hex.toLowerCase() === c.hex.toLowerCase())).slice(0, Math.max(0, 8 - palette.length))
+      return {
+        ...x,
+        plan: {
+          ...x.plan,
+          style: r.style && style.length < 2400 ? `${style} ${r.style}` : style,
+          // The lightest color stays last: canvases count on it.
+          palette: [...palette.slice(0, -1), ...fresh, ...palette.slice(-1)],
+        },
+      }
+    })
+  }
+
+  const visit = async (address: string) => {
+    const id = mix!.id
+    working('site', true)
+    try {
+      const r = await call<{ site: Site; images: Omit<Attach, 'id'>[] }>({ op: 'site', url: address })
+      const s = r.site
+      update(id, (x) => ({
+        ...x,
+        prompt: `${x.prompt}\n\nFrom ${s.web}, as facts only: ${[s.name, s.about, s.text.slice(0, 1200)].filter(Boolean).join('\n')}`.slice(0, 3900),
+        facts: { name: x.facts.name || s.name, phone: x.facts.phone || s.phone, web: x.facts.web || s.web },
+      }))
+      working('lift', true)
+      working('site', false)
+      await gather(id, r.images.slice(0, 4).map((i) => ({ ...i, id: shortId() })))
+    } catch (e) {
+      say(errText(e))
+    } finally {
+      working('site', false)
+      working('lift', false)
+    }
+  }
+
+  const addSnaps = (how: 'mix' | 'new' | 'asis') => {
+    const pics = snaps
+    setSnaps([])
+    if (how === 'asis') addTo(mix!.id, asPieces(pics, []), 0)
+    else if (how === 'mix') void gather(mix!.id, pics)
+    else {
+      show(null)
+      setAttached(pics)
+    }
+  }
+
+  /** From the first screen: these pictures belong with something already started. */
+  const addToOther = async (o: MixProject) => {
+    const pics = attached
+    const p = (await listMixes()).find((x) => x.id === o.id)
+    if (!p) return
+    setAttached([])
+    show(p)
+    void gather(p.id, pics)
+  }
 
   // -------------------------------------------------------------------------
   // The one input
@@ -365,8 +502,8 @@ export function MixStudio() {
   /** Another ingredient that can do the same job: same role, nearest shape. */
   const standIn = (el: PieceEl, from: Piece[], after?: string): Piece | undefined => {
     const now = mix?.pieces.find((p) => p.id === el.piece)
-    const kin = from.filter((p) => !p.tossed && p.id !== el.piece && (now ? p.role === now.role : true) && !!p.opaque === !!now?.opaque)
-    const pool = (kin.length ? kin : from.filter((p) => !p.tossed && p.id !== el.piece && !p.opaque)).sort((a, b) => Math.abs(Math.log(a.w / a.h / (el.w / el.h))) - Math.abs(Math.log(b.w / b.h / (el.w / el.h))))
+    const kin = from.filter((p) => !p.tossed && !p.source && p.id !== el.piece && (now ? p.role === now.role : true) && !!p.opaque === !!now?.opaque)
+    const pool = (kin.length ? kin : from.filter((p) => !p.tossed && !p.source && p.id !== el.piece && !p.opaque)).sort((a, b) => Math.abs(Math.log(a.w / a.h / (el.w / el.h))) - Math.abs(Math.log(b.w / b.h / (el.w / el.h))))
     if (!after) return pool[0]
     return pool[(pool.findIndex((p) => p.id === after) + 1) % pool.length]
   }
@@ -412,9 +549,15 @@ export function MixStudio() {
     setPiece(null)
   }
 
+  /** Putting a snapshot on a canvas by hand makes it an ingredient like any other. */
+  const unsource = (p: Piece) => {
+    if (p.source && mix) update(mix.id, (x) => ({ ...x, pieces: x.pieces.map((q) => (q.id === p.id ? { ...q, source: undefined } : q)) }))
+  }
+
   const place = (p: Piece) => {
     if (!mix || !board || !boardFormat) return
     setUndo((u) => [...u.slice(-19), mix.boards])
+    unsource(p)
     const { trim } = boardFormat
     const side = Math.max(0, board.sides.findIndex((s) => s.els.some((e) => e.id === pick?.el)))
     const k = Math.min((trim.w * 0.45) / p.w, (trim.h * 0.45) / p.h)
@@ -446,10 +589,12 @@ export function MixStudio() {
       try {
         const alpha = /png|svg|webp/.test(f.type)
         const up = await uploadImage(f, alpha ? 'logo' : 'asset')
-        if (live.current) {
+        const one = { id: shortId(), url: up.url, w: up.width, h: up.height, alpha }
+        if (live.current && !alpha) setSnaps((s) => [...s, one].slice(-4))
+        else if (live.current) {
           const name = f.name.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ').slice(0, 40)
-          addTo(live.current.id, [{ id: shortId(), name: name || 'Your picture', role: alpha ? 'object' : 'photo', url: up.url, w: up.width, h: up.height, ...(alpha ? {} : { opaque: true }) }], 0)
-        } else setAttached((a) => [...a, { id: shortId(), url: up.url, w: up.width, h: up.height, alpha }])
+          addTo(live.current.id, [{ id: one.id, name: name || 'Your picture', role: 'object', url: up.url, w: up.width, h: up.height }], 0)
+        } else setAttached((a) => [...a, one].slice(-6))
       } catch (e) {
         say(errText(e))
       }
@@ -459,11 +604,11 @@ export function MixStudio() {
 
   const submit = () => {
     const t = text.trim()
-    if (!t) return
     if (!mix) return void begin()
+    if (!t) return
     setText('')
     if (board && !chosen) return void bakeBoard(mix.id, { format: board.format, board: board.id, note: t })
-    if (!board) void askFor(t)
+    if (!board) void (ADDRESS.test(t) ? visit(t) : askFor(t))
   }
 
   // -------------------------------------------------------------------------
@@ -740,14 +885,26 @@ export function MixStudio() {
   const blank = mix && plan && (['name', 'phone', 'web'] as (keyof Facts)[]).some((k) => !mix.facts[k].trim())
   const theme = pop ? ({ '--pop': pop, '--pop-ink': inkOn(pop) } as React.CSSProperties) : undefined
 
+  const firstBakes = text.trim() || site.trim() || !attached.length ? Math.max(FIRST_BAKES, wanted.length) : wanted.length
   const signedOut = status === 'unauthenticated'
 
+  const pictures = (e: React.ChangeEvent<HTMLInputElement>) => {
+    void files(e.target.files ? [...e.target.files] : null)
+    e.target.value = ''
+  }
   const fileButton = (
+    <>
+    <label className="mix-btn is-icon mix-camera cursor-pointer" title="Take a picture of something you like">
+      <Camera size={19} aria-hidden />
+      <span className="sr-only">Take a picture of something you like</span>
+      <input type="file" accept="image/*" capture="environment" className="sr-only" onChange={pictures} />
+    </label>
     <label className="mix-btn is-icon cursor-pointer" title="Add your own pictures or logo">
       <ImagePlus size={19} aria-hidden />
       <span className="sr-only">Add your own pictures or logo</span>
-      <input type="file" accept="image/*" multiple className="sr-only" onChange={(e) => { void files(e.target.files); e.target.value = '' }} />
+      <input type="file" accept="image/*" multiple className="sr-only" onChange={pictures} />
     </label>
+    </>
   )
 
   return (
@@ -852,6 +1009,25 @@ export function MixStudio() {
                   placeholder="A postcard for my pressure washing business…"
                   className="w-full resize-none text-[17px] leading-snug px-2 pt-1.5"
                 />
+                <label className="flex items-center gap-2 px-2 pb-2.5 text-[15px]" style={{ color: 'var(--soft)' }}>
+                  <Globe size={16} aria-hidden className="shrink-0" />
+                  <input
+                    value={site}
+                    onChange={(e) => setSite(e.target.value.slice(0, 300))}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !signedOut && !uploading && ready) submit()
+                    }}
+                    type="text"
+                    inputMode="url"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    aria-label="Website to pull from, optional"
+                    placeholder="Website to pull from, if there is one"
+                    className="flex-1 min-w-0 h-8 bg-transparent"
+                    style={{ color: 'var(--ink)' }}
+                  />
+                </label>
                 {attached.length > 0 && (
                   <div className="flex gap-2 px-2 pb-2 flex-wrap">
                     {attached.map((a) => (
@@ -893,17 +1069,32 @@ export function MixStudio() {
                       Sign in to start
                     </button>
                   ) : (
-                    <button type="button" className="mix-btn is-main" disabled={!text.trim() || uploading || !ready} onClick={submit}>
+                    <button type="button" className="mix-btn is-main" disabled={!(text.trim() || site.trim() || attached.length) || uploading || !ready} onClick={submit}>
                       Make the mix
                     </button>
                   )}
                 </div>
               </div>
+              {attached.length > 0 && !text.trim() && !site.trim() && others.length > 0 && (
+                <div className="mt-4 px-1">
+                  <p className="text-[14px] mb-1.5">Or add {attached.length > 1 ? 'these' : 'this'} to one you’ve started, about 25¢:</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {others.filter((o) => o.plan).slice(0, 6).map((o) => (
+                      <button key={o.id} type="button" disabled={uploading} className="mix-btn mix-panel" onClick={() => void addToOther(o)}>
+                        {o.plan!.title}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
               <p className="text-[13px] mt-3 px-1" style={{ color: 'var(--soft)' }}>
-                About ${(0.9 + 0.14 * Math.max(FIRST_BAKES, wanted.length)).toFixed(2)} for around 65 ingredients and your first {Math.max(FIRST_BAKES, wanted.length)} pieces. More pieces are about 14¢ each.
+                {firstBakes
+                  ? `About $${(0.9 + 0.14 * firstBakes + (attached.length || site.trim() ? 0.13 : 0)).toFixed(2)} for around 65 ingredients and your first ${firstBakes} pieces. More pieces are about 14¢ each.`
+                  : 'About $1.05 for around 65 ingredients in the look of your pictures. Pieces you make from them are about 14¢ each.'}
               </p>
-              {!text && (
+              {!text && !site && !attached.length && (
                 <ul className="mt-7 grid gap-1">
+                  <li className="text-[14.5px] leading-snug py-1.5 px-1 font-medium">Saw something you love? Start with a picture of it. Or try one of these:</li>
                   {EXAMPLES.map((e) => (
                     <li key={e}>
                       <button type="button" className="text-left text-[14.5px] leading-snug py-1.5 px-1 rounded hover:underline underline-offset-4" onClick={() => setText(e)}>
@@ -922,7 +1113,7 @@ export function MixStudio() {
               <Cloud key={mix.id} pieces={mix.pieces} picked={piece} onPick={onPick} onArrive={onArrive} />
               {!inCloud && (
                 <p className="absolute inset-x-0 bottom-0 text-[15px] pointer-events-none text-center px-8" style={{ color: 'var(--soft)' }}>
-                  {waves.has('plan') ? 'Working out the look, the words and what to draw' : cooking ? 'Drawing your ingredients' : ''}
+                  {waves.has('site') ? 'Reading the website' : waves.has('plan') ? 'Working out the look, the words and what to draw' : cooking ? 'Drawing your ingredients' : ''}
                 </p>
               )}
             </div>
@@ -931,7 +1122,7 @@ export function MixStudio() {
                 <div className="mix-panel flex items-center pl-3 pr-1 h-11 max-w-full" style={{ color: 'var(--ink)' }}>
                   <span className="truncate pr-1 font-medium">{pickedPiece.name}</span>
                   {board && chosen?.t === 'piece' && chosen.piece !== pickedPiece.id && (
-                    <button type="button" className="mix-btn" onClick={() => { changeEl(board.id, swapTo(chosen, pickedPiece)); setPiece(null) }}>
+                    <button type="button" className="mix-btn" onClick={() => { unsource(pickedPiece); changeEl(board.id, swapTo(chosen, pickedPiece)); setPiece(null) }}>
                       Swap in
                     </button>
                   )}
@@ -950,7 +1141,7 @@ export function MixStudio() {
               ) : inCloud > 0 ? (
                 <>
                   <span>{inCloud} ingredients</span>
-                  {cooking && <span>· still adding {[...waves].map((w) => (w === 'add' ? 'yours' : w === 'plan' ? '' : WAVES[w].label)).filter(Boolean).join(', ')}</span>}
+                  {cooking && <span>· still adding {[...waves].map((w) => (w in WAVES ? WAVES[w as Wave].label : WAITING[w as Exclude<Wait, Wave>])).filter(Boolean).join(', ')}</span>}
                   {!cooking && missing.length > 0 && plan && (
                     <button type="button" className="mix-btn" style={{ height: 30 }} onClick={() => missing.forEach((w) => void runWave(mix.id, plan, w, mix.pieces.filter((p) => p.role === 'photo').map((p) => p.url).slice(0, 4)))}>
                       Add the {missing.map((w) => WAVES[w].label).join(' and ')} that didn’t come out
@@ -1004,7 +1195,7 @@ export function MixStudio() {
                     )
                   })}
                 {!waves.has('plan') &&
-                  mix.boards.length > 0 &&
+                  (mix.boards.length > 0 || !cooking) &&
                   layout.ghosts.map((g) => (
                     <button key={g.key} type="button" data-keep className="mix-ghost absolute" style={{ left: g.x, top: g.y + 30, width: g.w, height: g.h }} onClick={() => void bakeBoard(mix.id, { format: g.key })} title={g.why}>
                       <span>
@@ -1059,6 +1250,32 @@ export function MixStudio() {
 
               {/* The one input */}
               <div data-keep className="absolute inset-x-0 bottom-0 z-10 px-3 pointer-events-none" style={{ paddingBottom: 'max(14px, env(safe-area-inset-bottom))' }}>
+                {(snaps.length > 0 || uploading) && (
+                  <div className="mix-panel pointer-events-auto mx-auto mb-2 w-fit max-w-full p-2.5 flex items-center gap-3 flex-wrap justify-center" role="group" aria-label="Your pictures">
+                    {snaps.map((a) => (
+                      /* eslint-disable-next-line @next/next/no-img-element */
+                      <img key={a.id} src={sized(a.url, 200)} alt="" className="h-16 w-16 object-cover rounded-lg" />
+                    ))}
+                    {uploading ? (
+                      <span className="text-[14px] px-2" style={{ color: 'var(--soft)' }}>Adding…</span>
+                    ) : (
+                      <div className="flex flex-wrap justify-center gap-1">
+                        <button type="button" className="mix-btn is-main" disabled={!plan || waves.has('lift')} title="Cuts out what’s good and picks up the style, about 25¢" onClick={() => addSnaps('mix')}>
+                          Add to this mix
+                        </button>
+                        <button type="button" className="mix-btn" onClick={() => addSnaps('new')}>
+                          Start a new mix
+                        </button>
+                        <button type="button" className="mix-btn" onClick={() => addSnaps('asis')}>
+                          Just the picture
+                        </button>
+                        <button type="button" className="mix-btn is-icon" aria-label="Never mind" title="Never mind" onClick={() => setSnaps([])}>
+                          <X size={17} />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
                 <div className="mix-panel pointer-events-auto mx-auto max-w-[660px] flex items-end gap-1 p-1.5">
                   {board && boardFormat ? (
                     <>
@@ -1159,8 +1376,8 @@ export function MixStudio() {
                           }
                         }}
                         aria-label="Add to the cloud"
-                        placeholder="Add an ingredient: more splashes, a golden retriever…"
-                        disabled={!plan || waves.has('add')}
+                        placeholder={phone ? 'Add anything, or a website…' : 'Add anything: more splashes, a golden retriever, a website…'}
+                        disabled={!plan || waves.has('add') || waves.has('site')}
                         className="flex-1 min-w-0 resize-none text-[16px] leading-snug px-1 py-2"
                       />
                       <button type="button" className="mix-btn is-icon is-main" disabled={!text.trim() || !plan || waves.has('add')} onClick={submit} aria-label="Add it">

@@ -2,6 +2,9 @@
  * End-to-end check of The Mix (/mix) against the real models.
  *
  *   npx tsx scripts/mix-selftest.ts cloud "<prompt>"          plan, then every ingredient
+ *   npx tsx scripts/mix-selftest.ts site <address>            what a website gives, and what's lifted from its photos
+ *   npx tsx scripts/mix-selftest.ts photos <file> …           a whole cloud from snapshots alone
+ *   npx tsx scripts/mix-selftest.ts gather <file> …           add snapshots to the saved cloud
  *   npx tsx scripts/mix-selftest.ts bake postcard-6x4 yard-sign …   bake from that cloud
  *
  * State is kept in MIX_OUT/project.json, so baking can be run again and again against
@@ -57,6 +60,43 @@ async function cloud(ctx: { userId: string; apiKey: string }, prompt: string) {
   console.log(`\n${p.pieces.length} ingredients, ${p.cents.toFixed(0)}¢, ${secs()}`)
 }
 
+async function harvest(ctx: { userId: string; apiKey: string }, mode: string, args: string[]) {
+  const { makePlan } = await import('../lib/mix/server/plan')
+  const { lift, readSite } = await import('../lib/mix/server/harvest')
+  const { makeCutouts } = await import('../lib/mix/server/ingredients')
+  const { normalizeUpload, storeImage } = await import('../lib/print/server/images')
+  const t0 = Date.now()
+  const say = (...a: unknown[]) => console.log(`${((Date.now() - t0) / 1000).toFixed(0)}s`, ...a)
+  let site: import('../lib/mix/types').Site | undefined
+  let urls: string[]
+  if (mode === 'site') {
+    const r = await readSite(ctx, args[0])
+    site = r.site
+    urls = r.images.map((i) => i.url)
+    say('site', JSON.stringify({ ...r.site, text: r.site.text.slice(0, 400) }, null, 1), r.images)
+  } else urls = await Promise.all(args.map(async (f) => (await storeImage(await normalizeUpload(readFileSync(f), { keepAlpha: false, maxEdge: 3000 }), ctx.userId, 'assets')).url))
+  let p: Project
+  if (mode === 'gather') p = load()
+  else {
+    const { plan, attached, cents } = await makePlan(ctx, '', urls, [], site)
+    say(`plan ${cents.toFixed(1)}¢`, plan.title, '\n ', plan.style, '\n ', plan.palette.map((c) => `${c.hex} ${c.name}`).join(', '), '\n ', plan.words.join(' | '), '\n ', attached, plan.facts)
+    p = { id: 'selftest', prompt: site ? `From their website, as facts only: ${site.name}\n${site.about}\n${site.text}` : 'A collection gathered from pictures.', plan, pieces: [], boards: [], facts: plan.facts, cents, createdAt: Date.now(), updatedAt: Date.now() }
+    urls = urls.filter((_, i) => attached[i].role === 'photo' || attached[i].role === 'inspiration').slice(0, 4)
+    const c = await makeCutouts(ctx, plan, plan.objects.slice(0, 16), urls)
+    p.pieces.push(...c.pieces)
+    p.cents += c.cents
+    say(`cutouts ${c.cents.toFixed(1)}¢ ${c.pieces.length}`)
+  }
+  save(p)
+  if (!urls.length) return
+  const r = await lift(ctx, p.plan!, urls, mode === 'gather')
+  say(`lift ${r.cents.toFixed(1)}¢`, r.pictures, r.pieces.map((x) => `${x.name} (${x.role} ${x.w}×${x.h})`).join(', '), '\n ', r.style, r.colors)
+  writeFileSync(resolve(OUT, 'lifted.json'), JSON.stringify(r.pieces))
+  p.pieces.push(...r.pieces)
+  p.cents += r.cents
+  save(p)
+}
+
 async function bakeAll(ctx: { userId: string; apiKey: string }, keys: string[]) {
   const { bake } = await import('../lib/mix/server/bake')
   const { formatOf } = await import('../lib/mix/formats')
@@ -109,6 +149,7 @@ async function main() {
   if (!apiKey) throw new Error('OWNER_GOOGLE_API_KEY is not set')
   const ctx = { userId: 'mix-selftest', apiKey }
   if (mode === 'cloud') return cloud(ctx, rest[0])
+  if (mode === 'site' || mode === 'photos' || mode === 'gather') return harvest(ctx, mode, rest)
   if (!existsSync(FILE)) throw new Error('Run "cloud" first.')
   return bakeAll(ctx, rest.length ? rest : ['postcard-6x4', 'yard-sign', 'social-square'])
 }

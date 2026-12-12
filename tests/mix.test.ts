@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import sharp from 'sharp'
 import { FORMATS, formatOf } from '../lib/mix/formats'
 import { checkSide, fitWords, safeHex, sideSvg, type Measure } from '../lib/mix/render'
-import { cutSheet, groupsOf } from '../lib/mix/server/ingredients'
+import { cleanEdges, cutSheet, groupsOf } from '../lib/mix/server/ingredients'
 import { fillFacts, type Piece, type Side, type WordsEl } from '../lib/mix/types'
 import { crc32, zip } from '../lib/mix/zip'
 
@@ -97,5 +97,27 @@ describe('mix zip', () => {
     expect(v.getUint32(z.length - 22, true)).toBe(0x06054b50)
     expect(v.getUint16(z.length - 12, true)).toBe(2)
     expect(v.getUint32(v.getUint32(z.length - 6, true), true)).toBe(0x02014b50)
+  })
+})
+
+describe('mix cutout edges', () => {
+  it('gives soft edge pixels the color beside them, and leaves dust alone', () => {
+    const px = [
+      [200, 30, 10, 255], [255, 255, 255, 90], [0, 0, 0, 0],
+      [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0],
+      [240, 240, 240, 60],
+    ]
+    const data = Buffer.from(px.flat())
+    cleanEdges(data, px.length, 1)
+    expect([...data.subarray(4, 8)]).toEqual([200, 30, 10, 90])
+    expect([...data.subarray(28, 32)]).toEqual([240, 240, 240, 60])
+  })
+})
+
+describe('reading websites', () => {
+  it('never fetches an address inside a private network', async () => {
+    const { safeFetch } = await import('../lib/print/server/crawl')
+    for (const url of ['http://127.0.0.1/', 'http://localhost:3000/', 'http://169.254.169.254/latest', 'http://[::1]/', 'http://[::ffff:10.0.0.1]/', 'file:///etc/passwd'])
+      await expect(safeFetch(url, { maxBytes: 1000, accept: '*/*', timeoutMs: 500 })).rejects.toThrow(/not accessible|allowed/)
   })
 })
