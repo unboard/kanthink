@@ -269,7 +269,11 @@ export async function POST(request: Request) {
   // Identity is best-effort by design. A visitor of a free app has no session, and
   // the per-customer limit is the part that needs one — the app and owner ceilings
   // do not, and they are what actually bound the bill.
-  const visitorKey = identifyVisitor(request);
+  //
+  // It is there to stop one visitor using up a published app, so the people building
+  // the app in its draft preview are not held to it. Theirs still counts toward the app
+  // and owner ceilings.
+  const visitorKey = claims?.isDraft ? null : identifyVisitor(request);
   const reservation = await reserve({
     appId: app.id,
     ownerId: channel.ownerId,
