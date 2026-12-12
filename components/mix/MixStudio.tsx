@@ -98,7 +98,7 @@ const asPieces = (pics: Attach[], sorted: Sorted[]): Piece[] =>
   pics.flatMap((a, i) => {
     const s = sorted[i] ?? { name: 'Your picture', role: 'photo' }
     if (s.role === 'junk' && !a.logo) return []
-    const role = a.logo ? 'logo' : s.role
+    const role: Role | 'inspiration' = a.logo || s.role === 'junk' ? 'logo' : s.role
     return [{ id: shortId(), name: s.name, role: role === 'inspiration' ? 'photo' : role, url: a.url, w: a.w, h: a.h, ...(a.alpha ? {} : { opaque: true }), ...(s.role === 'inspiration' ? { source: true } : {}) }]
   })
 type Pick = { board: string; el: string | null } | null
