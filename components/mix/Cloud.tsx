@@ -23,6 +23,7 @@ export const Cloud = memo(function Cloud({
   stage,
   picked,
   onPick,
+  onGrab,
   onArrive,
 }: {
   pieces: Piece[]
@@ -30,6 +31,8 @@ export const Cloud = memo(function Cloud({
   stage: boolean
   picked: string | null
   onPick: (id: string | null) => void
+  /** Pulled out of the cloud, on its way to a canvas. */
+  onGrab: (piece: Piece, el: HTMLElement, e: PointerEvent) => void
   /** A piece just appeared: its element, so specks can gather into it. */
   onArrive: (piece: Piece, el: HTMLElement, delay: number) => void
 }) {
@@ -119,6 +122,31 @@ export const Cloud = memo(function Cloud({
     })
   }, [shown, place, stage, onArrive])
 
+  // Sideways still swipes the cloud on a phone; pulling a piece down takes it out.
+  const pulled = useRef(false)
+  const pull = (p: Piece, e: React.PointerEvent<HTMLButtonElement>) => {
+    if (e.button || stage) return
+    pulled.current = false
+    const { pointerId, clientX, clientY, pointerType, currentTarget: el } = e
+    const move = (m: PointerEvent) => {
+      if (m.pointerId !== pointerId) return
+      const dx = Math.abs(m.clientX - clientX)
+      const dy = m.clientY - clientY
+      if (pointerType === 'mouse' ? Math.hypot(dx, dy) < 6 : dy < 9 || dy < dx) return
+      stop()
+      pulled.current = true
+      onGrab(p, el, m)
+    }
+    const stop = () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', stop)
+      window.removeEventListener('pointercancel', stop)
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', stop)
+    window.addEventListener('pointercancel', stop)
+  }
+
   return (
     <div ref={box} className="mix-cloud" onClick={(e) => e.target === e.currentTarget && onPick(null)}>
       <div className="mix-cloud-field" style={{ width: place.width || '100%' }} onClick={(e) => e.target === e.currentTarget && onPick(null)}>
@@ -140,7 +168,9 @@ export const Cloud = memo(function Cloud({
               data-piece={p.id}
               aria-label={p.name}
               aria-pressed={picked === p.id}
-              onClick={() => onPick(picked === p.id ? null : p.id)}
+              onPointerDown={(e) => pull(p, e)}
+              onContextMenu={(e) => e.preventDefault()}
+              onClick={() => (pulled.current ? (pulled.current = false) : onPick(picked === p.id ? null : p.id))}
               className={`mix-piece${picked === p.id ? ' is-picked' : ''}${picked && picked !== p.id ? ' is-dim' : ''}`}
               style={{ width: w, height: h, transform: `translate3d(${Math.round(at.x - w / 2)}px, ${Math.round(at.y - h / 2)}px, 0)` }}
             >

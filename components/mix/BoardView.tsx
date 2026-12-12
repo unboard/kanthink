@@ -84,7 +84,6 @@ interface Props {
   pieces: Piece[]
   facts: Facts
   width: number
-  stack: boolean
   selected: boolean
   el: string | null
   busy: string | null
@@ -108,7 +107,7 @@ function held(on: boolean) {
   else delete document.body.dataset.mixHeld
 }
 
-export const BoardView = memo(function BoardView({ board, format, plan, pieces, facts, width, stack, selected, el, busy, zoom, onSelect, onChange, onDrop, direct, onWriting, typeNow }: Props) {
+export const BoardView = memo(function BoardView({ board, format, plan, pieces, facts, width, selected, el, busy, zoom, onSelect, onChange, onDrop, direct, onWriting, typeNow }: Props) {
   const height = (width * format.trim.h) / format.trim.w
   const [live, setLive] = useState<{ side: number; el: El } | null>(null)
   const moved = useRef(false)
@@ -222,7 +221,7 @@ export const BoardView = memo(function BoardView({ board, format, plan, pieces, 
   const sides = useRef<(HTMLDivElement | null)[]>([])
   const shaped = !!format.spec?.guide
   return (
-    <div className={`flex ${stack ? 'flex-col' : ''}`} style={{ gap: 16 }}>
+    <div className="flex" style={{ gap: 16 }}>
       {(board.sides.length ? board.sides : format.sides.map((s): Side => ({ label: s.label, bg: '', els: [] }))).map((raw, i) => {
         const side = live?.side === i ? { ...raw, els: raw.els.map((x) => (x.id === live.el.id ? live.el : x)) } : raw
         const chosen = selected && el ? side.els.find((x) => x.id === el) : undefined

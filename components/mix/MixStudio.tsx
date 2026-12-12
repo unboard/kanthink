@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { signIn, useSession } from 'next-auth/react'
 import { ArrowUp, Camera, ChevronDown, Download, Globe, ImagePlus, Maximize2, Minimize2, PenLine, Plus, RefreshCw, Replace, Trash2, Undo2, X } from 'lucide-react'
@@ -32,7 +32,12 @@ const WAVES: Record<Wave, { op: string; from?: number; label: string }> = {
   scenes: { op: 'scenes', label: 'scenes' },
 }
 const FIRST_BAKES = 4
-const GAP = 56
+/** How big an ingredient starts out on a canvas: board units per picture pixel. */
+const placedAt = (p: Piece, trim: { w: number; h: number }) => Math.min((trim.w * 0.45) / p.w, (trim.h * 0.45) / p.h)
+/** Room kept over the row for its buttons, and under it for the one input. */
+const OVER = 46
+const UNDER = 84
+const LABEL = 34
 
 const EXAMPLES = [
   'A postcard for my pressure washing business. Spring special, 15% off driveways and decks.',
@@ -126,7 +131,7 @@ export function MixStudio() {
   const [uploading, setUploading] = useState(false)
   const [wanted, setWanted] = useState<string[]>([])
   const [choosing, setChoosing] = useState(false)
-  const [menu, setMenu] = useState<'mixes' | 'download' | 'sizes' | 'facts' | null>(null)
+  const [menu, setMenu] = useState<'mixes' | 'board' | 'sizes' | 'facts' | null>(null)
   const [undo, setUndo] = useState<Board[][]>([])
   const [notice, setNotice] = useState<string | null>(null)
 
@@ -387,12 +392,17 @@ export function MixStudio() {
   }, [])
 
   const bakeBoard = useCallback(
-    async (id: string, opts: { format: string; board?: string; note?: string; move?: number }) => {
+    async (id: string, opts: { format: string; board?: string; note?: string; move?: number; unlike?: Board }) => {
       const p0 = live.current
       if (!p0?.plan || p0.id !== id) return
       const boardId = opts.board ?? shortId()
       const before = p0.boards.find((b) => b.id === boardId)
-      if (!before) update(id, (p) => ({ ...p, boards: [...p.boards, { id: boardId, format: opts.format, idea: '', sides: [] }] }))
+      if (!before)
+        update(id, (p) => {
+          // Another take on one that's there goes right beside it.
+          const at = opts.unlike ? p.boards.findIndex((b) => b.id === opts.unlike!.id) + 1 || p.boards.length : p.boards.length
+          return { ...p, boards: [...p.boards.slice(0, at), { id: boardId, format: opts.format, idea: '', sides: [] }, ...p.boards.slice(at)] }
+        })
       else setUndo((u) => [...u.slice(-19), p0.boards])
       const tell = (label: string | null) =>
         setBusy((b) => {
@@ -411,7 +421,7 @@ export function MixStudio() {
           ...common(),
           note: opts.note,
           move: opts.move ?? moves.current++,
-          current: before?.sides,
+          current: (opts.unlike ?? before)?.sides,
           others: p0.boards.filter((b) => b.id !== boardId && b.idea).map((b) => b.idea),
         })
         await slideUp(id)
@@ -738,16 +748,19 @@ export function MixStudio() {
     if (p.source && mix) update(mix.id, (x) => ({ ...x, pieces: x.pieces.map((q) => (q.id === p.id ? { ...q, source: undefined } : q)) }))
   }
 
-  const place = (p: Piece) => {
-    if (!mix || !board || !boardFormat) return
+  const place = (p: Piece, to?: { board: string; side: number; x: number; y: number }) => {
+    const b = to ? mix?.boards.find((x) => x.id === to.board) : board
+    const f = b && formatOf(b.format)
+    if (!mix || !b || !f) return
     setUndo((u) => [...u.slice(-19), mix.boards])
     unsource(p)
-    const { trim } = boardFormat
-    const side = Math.max(0, board.sides.findIndex((s) => s.els.some((e) => e.id === pick?.el)))
-    const k = Math.min((trim.w * 0.45) / p.w, (trim.h * 0.45) / p.h)
-    const el: PieceEl = { id: shortId(), t: 'piece', piece: p.id, w: p.w * k, h: p.h * k, x: trim.x + (trim.w - p.w * k) / 2, y: trim.y + (trim.h - p.h * k) / 2 }
-    setBoard(mix.id, board.id, (b) => ({ ...b, sides: b.sides.map((s, i) => (i === side ? { ...s, els: [...s.els, el] } : s)) }))
-    setPick({ board: board.id, el: el.id })
+    const { trim } = f
+    const side = to?.side ?? Math.max(0, b.sides.findIndex((s) => s.els.some((e) => e.id === pick?.el)))
+    const k = placedAt(p, trim)
+    const [cx, cy] = to ? [trim.x + to.x * trim.w, trim.y + to.y * trim.h] : [trim.x + trim.w / 2, trim.y + trim.h / 2]
+    const el: PieceEl = { id: shortId(), t: 'piece', piece: p.id, w: p.w * k, h: p.h * k, x: cx - (p.w * k) / 2, y: cy - (p.h * k) / 2 }
+    setBoard(mix.id, b.id, (x) => ({ ...x, sides: x.sides.map((s, i) => (i === side ? { ...s, els: [...s.els, el] } : s)) }))
+    setPick({ board: b.id, el: el.id })
     setPiece(null)
   }
 
@@ -907,14 +920,14 @@ export function MixStudio() {
     })
 
   // -------------------------------------------------------------------------
-  // The table: pan, zoom, and where everything sits
+  // The row: every canvas side by side at one height, moved left and right. Pinching goes in close.
   // -------------------------------------------------------------------------
 
   const table = useRef<HTMLDivElement>(null)
   const world = useRef<HTMLDivElement>(null)
-  const view = useRef({ x: 0, y: 0, k: 0.6 })
-  const [tableW, setTableW] = useState(1000)
-  const touched = useRef(false)
+  const view = useRef({ x: 0, y: 0, k: 1 })
+  /** The ingredients and the row together, which doesn't change when they trade room. */
+  const [space, setSpace] = useState({ w: 1000, h: 800, cloud: 246 })
   const settle = useRef<ReturnType<typeof setTimeout> | null>(null)
   const sharp = useRef(0)
   const zoomNow = useCallback(() => view.current.k, [])
@@ -938,55 +951,48 @@ export function MixStudio() {
     }, 160)
   }, [])
 
-  const phone = tableW < 640
+  const phone = space.w < 640
   const layout = useMemo(() => {
-    const rowW = phone ? 430 : Math.max(1250, Math.min(2000, tableW))
-    const at = new Map<string, { x: number; y: number; w: number }>()
+    const pad = phone ? 20 : 48
+    const gap = phone ? 28 : 52
+    const high = Math.max(140, space.h - (away ? 46 : space.cloud) - OVER - LABEL - UNDER)
+    const wide = phone ? space.w - pad * 2 - 14 : space.w * 0.72
+    const at = new Map<string, { x: number; y: number; w: number; h: number; all: number }>()
     const ghosts: { key: string; why: string; x: number; y: number; w: number; h: number }[] = []
+    /** The middle of everything there is to stop at: each side of each canvas. */
+    const stops: number[] = []
     let x = 0
-    let y = 0
-    let rowH = 0
-    let right = 0
-    const put = (sides: number, w: number, h: number) => {
-      const total = phone ? w : w * sides + 16 * (sides - 1)
-      const tall = (phone ? h * sides + 16 * (sides - 1) : h) + 34
-      if (x && x + total > rowW) {
-        x = 0
-        y += rowH + GAP
-        rowH = 0
-      }
-      const spot = { x, y, w }
-      x += total + GAP
-      right = Math.max(right, x - GAP)
-      rowH = Math.max(rowH, tall)
+    const put = (key: string, size: number, sides: number) => {
+      const { trim } = formatOf(key)!
+      const k = Math.min(high / trim.h, wide / trim.w) * size
+      const [w, h] = [trim.w * k, trim.h * k]
+      const spot = { x, y: (high - h) / 2, w, h, all: w * sides + 16 * (sides - 1) }
+      for (let i = 0; i < sides; i++) stops.push(x + i * (w + 16) + w / 2)
+      x += spot.all + gap
       return spot
     }
-    const dims = (key: string) => {
-      const f = formatOf(key)!
-      const long = 440 * f.scale
-      const k = Math.min(long / Math.max(f.trim.w, f.trim.h), phone ? 430 / f.trim.w : Infinity)
-      return { f, w: f.trim.w * k, h: f.trim.h * k }
-    }
     for (const b of mix?.boards ?? []) {
-      const d = dims(b.format)
-      at.set(b.id, put(d.f.sides.length, d.w, d.h))
+      const f = formatOf(b.format)
+      if (f) at.set(b.id, put(b.format, 1, f.sides.length))
     }
     const have = new Set((mix?.boards ?? []).map((b) => b.format))
-    for (const s of mix?.plan?.formats ?? []) {
-      if (have.has(s.key) || !formatOf(s.key)) continue
-      const d = dims(s.key)
-      const w = Math.max(d.w * 0.62, 130)
-      const h = Math.max(d.h * 0.62, 96)
-      ghosts.push({ ...s, ...put(1, w, h), h })
-    }
-    return { at, ghosts, w: Math.max(right, 1), h: y + rowH }
-  }, [mix?.boards, mix?.plan, phone, tableW])
+    for (const s of mix?.plan?.formats ?? []) if (!have.has(s.key) && formatOf(s.key)) ghosts.push({ ...s, ...put(s.key, 0.7, 1) })
+    return { at, ghosts, stops, pad, w: Math.max(x - gap, 1), h: high + LABEL, floor: space.h - (away ? 46 : space.cloud) - UNDER }
+  }, [mix?.boards, mix?.plan, phone, space, away])
+  const laid = useRef(layout)
+
+  /** Keeps the row in view: centered while it fits, otherwise no further than its ends. */
+  const within = useCallback((v: { x: number; y: number; k: number }) => {
+    const l = laid.current
+    const axis = (at: number, size: number, from: number, to: number) => (size <= to - from + 1 ? from + (to - from - size) / 2 : Math.max(to - size, Math.min(from, at)))
+    const w = table.current?.clientWidth ?? 1000
+    return { k: v.k, x: axis(v.x, l.w * v.k, l.pad, w - l.pad), y: axis(v.y, l.h * v.k, OVER, l.floor) }
+  }, [])
 
   const gliding = useRef(0)
   const glide = useCallback(
     (to: { x: number; y: number; k: number }) => {
       cancelAnimationFrame(gliding.current)
-      touched.current = true
       const from = view.current
       const t0 = performance.now()
       const span = matchMedia('(prefers-reduced-motion: reduce)').matches ? 1 : 620
@@ -1002,19 +1008,17 @@ export function MixStudio() {
     [paint],
   )
 
-  /** Starts as wide as the screen, so pieces are big enough to read. `all` shows the whole table. */
-  const fit = useCallback((all = false, room?: number) => {
-    const t = table.current
-    if (!t) return
-    const w = t.clientWidth
-    const pad = phone ? 20 : 48
-    const wide = Math.min(1.1, (w - pad * 2) / layout.w)
-    const k = all ? Math.max(0.12, Math.min(wide, ((room ?? t.clientHeight) - 48 - 96) / layout.h)) : wide
-    const to = { k, x: (w - layout.w * k) / 2, y: 48 }
-    if (room) return glide(to)
-    view.current = to
-    paint()
-  }, [layout.w, layout.h, paint, phone, glide])
+  /** Brings a canvas to the middle, at its resting size. */
+  const bring = useCallback(
+    (id: string) => {
+      const at = laid.current.at.get(id)
+      const w = table.current?.clientWidth
+      if (!at || !w) return
+      const span = at.all > w - 24 ? at.w : at.all
+      glide(within({ k: 1, x: w / 2 - at.x - span / 2, y: 0 }))
+    },
+    [glide, within],
+  )
 
   /** The ingredients float up out of the way and the table takes the whole screen, or they come back down. */
   const putAway = (on: boolean) => {
@@ -1027,8 +1031,6 @@ export function MixStudio() {
         const r = el.getBoundingClientRect()
         return url && r.right > -60 && r.left < window.innerWidth + 60 ? [{ url, rect: { left: r.left, top: r.top + shift, width: r.width, height: r.height } }] : []
       })
-    const full = parseFloat(getComputedStyle(sky.current!).height) + 36
-    const room = t.clientHeight + top.clientHeight - (on ? 46 : full)
     setMenu(null)
     setPiece(null)
     if (on) {
@@ -1036,68 +1038,106 @@ export function MixStudio() {
       dust.current?.lift(spots(0), () => ({ left: r.left, top: r.top, width: window.innerWidth, height: 46 }))
     } else dust.current?.lower(spots(0))
     setAway(on)
-    // Straight to work: the canvas in hand, or on a phone whichever one was being looked at.
-    const center = (t.clientHeight / 2 - view.current.y) / view.current.k
-    const span = (b: Board) => {
-      const at = layout.at.get(b.id)!
-      const f = formatOf(b.format)!
-      const h = (at.w * f.trim.h) / f.trim.w
-      const many = f.sides.length
-      return { ...at, w: phone ? at.w : at.w * many + 16 * (many - 1), h: 34 + (phone ? h * many + 16 * (many - 1) : h) }
+    // The canvas in hand stays in hand, or whichever one was being looked at.
+    const mid = (t.clientWidth / 2 - view.current.x) / view.current.k
+    const far = (b: Board) => {
+      const at = layout.at.get(b.id)
+      return at ? Math.abs(at.x + at.all / 2 - mid) : Infinity
     }
-    const made = mix.boards.filter((b) => layout.at.has(b.id))
-    const focus = board ?? (phone ? [...made].sort((a, b) => Math.abs(span(a).y + span(a).h / 2 - center) - Math.abs(span(b).y + span(b).h / 2 - center))[0] : undefined)
-    if (!focus || (!on && !phone)) return fit(true, room)
-    const b = span(focus)
-    const k = Math.min(2, (t.clientWidth - (phone ? 32 : 96)) / b.w, (room - 46 - 92) / b.h)
-    glide({ k, x: (t.clientWidth - b.w * k) / 2 - b.x * k, y: 46 + Math.max(0, (room - 46 - 92 - b.h * k) / 2) - b.y * k })
+    const focus = board ?? [...mix.boards].sort((a, b) => far(a) - far(b))[0]
+    const at = focus && layout.at.get(focus.id)
+    if (at) carry.current = { id: focus.id, w: at.w * view.current.k, x: at.x * view.current.k + view.current.x, y: at.y * view.current.k + view.current.y }
+  }
+
+  /** Where a canvas was on screen before the row was laid out again, so it grows from there. */
+  const carry = useRef<{ id: string; w: number; x: number; y: number } | null>(null)
+  /** A piece was just asked for: go to it when it's there. */
+  const coming = useRef<string | null>(null)
+  useLayoutEffect(() => {
+    laid.current = layout
+    const was = carry.current
+    const at = was && layout.at.get(was.id)
+    carry.current = null
+    if (was && at) {
+      const k = was.w / at.w
+      view.current = { k, x: was.x - at.x * k, y: was.y - at.y * k }
+      paint()
+      return bring(was.id)
+    }
+    cancelAnimationFrame(gliding.current)
+    view.current = within(view.current)
+    paint()
+    if (coming.current && layout.at.has(coming.current)) {
+      bring(coming.current)
+      coming.current = null
+    }
+  }, [layout, paint, within, bring])
+  const another = (key: string, unlike?: Board) => {
+    if (!mix) return
+    coming.current = shortId()
+    setMenu(null)
+    setPick(null)
+    void bakeBoard(mix.id, { format: key, board: coming.current, unlike })
   }
 
   useEffect(() => {
     const t = table.current
     if (!t) return
-    const ro = new ResizeObserver(() => setTableW(t.clientWidth))
+    const read = () => {
+      const top = t.previousElementSibling as HTMLElement | null
+      // Matches --cloud in mix.css, which can't be read while it's still moving.
+      const vh = window.innerHeight
+      const cloud = 36 + (window.innerWidth <= 640 ? Math.max(vh * 0.27, 170) : Math.max(190, Math.min(vh * 0.33, 380)))
+      const next = { w: t.clientWidth, h: t.clientHeight + (top?.offsetHeight ?? 0), cloud }
+      setSpace((s) => (s.w === next.w && Math.abs(s.h - next.h) < 3 && Math.abs(s.cloud - cloud) < 1 ? s : next))
+    }
+    const ro = new ResizeObserver(read)
     ro.observe(t)
     return () => ro.disconnect()
   }, [mix?.id])
   const mixId = mix?.id
   useEffect(() => {
-    touched.current = false
-  }, [mixId])
-  useEffect(() => {
-    if (!touched.current) fit()
-  }, [fit])
+    view.current = within({ x: Infinity, y: 0, k: 1 })
+    paint()
+  }, [mixId, within, paint])
 
   useEffect(() => {
     const t = table.current
     if (!t) return
+    const set = (v: { x: number; y: number; k: number }) => {
+      view.current = within(v)
+      paint()
+    }
     const at = (cx: number, cy: number, k: number) => {
       const r = t.getBoundingClientRect()
       const v = view.current
-      const nk = Math.min(4, Math.max(0.12, k))
+      const out = Math.max(0.15, Math.min(0.5, (t.clientWidth - 40) / laid.current.w))
+      const nk = Math.min(4, Math.max(out, k))
       const px = cx - r.left
       const py = cy - r.top
-      view.current = { k: nk, x: px - ((px - v.x) * nk) / v.k, y: py - ((py - v.y) * nk) / v.k }
-      touched.current = true
-      paint()
+      set({ k: nk, x: px - ((px - v.x) * nk) / v.k, y: py - ((py - v.y) * nk) / v.k })
     }
     const wheel = (e: WheelEvent) => {
       e.preventDefault()
       cancelAnimationFrame(gliding.current)
-      touched.current = true
       if (e.ctrlKey || e.metaKey) at(e.clientX, e.clientY, view.current.k * Math.exp(-e.deltaY * 0.006))
       else {
-        view.current = { ...view.current, x: view.current.x - (e.shiftKey ? e.deltaY : e.deltaX), y: view.current.y - (e.shiftKey ? 0 : e.deltaY) }
-        paint()
+        // At rest there's only left and right, so an ordinary wheel moves along it too.
+        const v = view.current
+        const flat = v.k < 1.02 || e.shiftKey
+        const along = flat && Math.abs(e.deltaY) > Math.abs(e.deltaX) ? e.deltaY : e.deltaX
+        set({ ...v, x: v.x - along, y: v.y - (flat ? 0 : e.deltaY) })
       }
     }
     const touches = new Map<number, { x: number; y: number }>()
     let travel = 0
+    let speed = 0
+    let last = 0
     const down = (e: PointerEvent) => {
       if (e.button > 1) return
       cancelAnimationFrame(gliding.current)
       touches.set(e.pointerId, { x: e.clientX, y: e.clientY })
-      if (touches.size === 1) travel = 0
+      if (touches.size === 1) travel = speed = 0
     }
     const move = (e: PointerEvent) => {
       const was = touches.get(e.pointerId)
@@ -1109,9 +1149,9 @@ export function MixStudio() {
         touches.set(e.pointerId, { x: e.clientX, y: e.clientY })
         if (travel < 6) return
         t.classList.add('is-panning')
-        touched.current = true
-        view.current = { ...view.current, x: view.current.x + dx, y: view.current.y + dy }
-        paint()
+        speed = speed * 0.6 + (dx / Math.max(8, e.timeStamp - last)) * 0.4
+        last = e.timeStamp
+        set({ ...view.current, x: view.current.x + dx, y: view.current.y + dy })
       } else {
         const other = [...touches].find(([id]) => id !== e.pointerId)?.[1]
         touches.set(e.pointerId, { x: e.clientX, y: e.clientY })
@@ -1124,8 +1164,28 @@ export function MixStudio() {
       }
     }
     const up = (e: PointerEvent) => {
-      touches.delete(e.pointerId)
-      if (!touches.size) t.classList.remove('is-panning')
+      if (!touches.delete(e.pointerId) || touches.size) return
+      t.classList.remove('is-panning')
+      const v = view.current
+      if (travel < 6 || document.body.dataset.mixHeld) return
+      // Close to its resting size it goes back to it, so the row is never left a little off.
+      if (v.k !== 1 && v.k > 0.85 && v.k < 1.12) {
+        const c = t.clientWidth / 2
+        return glide(within({ k: 1, x: c - (c - v.x) / v.k, y: 0 }))
+      }
+      const thrown = e.timeStamp - last < 80 ? Math.max(-3, Math.min(3, speed)) * 260 : 0
+      if (v.k !== 1 || e.pointerType !== 'touch') return void (Math.abs(thrown) > 12 && glide(within({ ...v, x: v.x + thrown })))
+      // A swipe always lands with a canvas in the middle, and moves at least one along.
+      const c = t.clientWidth / 2
+      const { stops } = laid.current
+      const near = (x: number) => stops.reduce((a, b) => (Math.abs(b - (c - x)) < Math.abs(a - (c - x)) ? b : a), stops[0] ?? 0)
+      let to = near(v.x + thrown)
+      if (Math.abs(speed) > 0.25 && to === near(v.x)) {
+        const i = stops.indexOf(to)
+        const ahead = speed < 0 ? c - v.x > to : c - v.x < to
+        if (ahead) to = stops[i + (speed < 0 ? 1 : -1)] ?? to
+      }
+      glide(within({ ...v, x: c - to }))
     }
     // A drag that ends over a canvas isn't a tap on it.
     const click = (e: MouseEvent) => {
@@ -1149,13 +1209,16 @@ export function MixStudio() {
       window.removeEventListener('pointercancel', up)
       t.removeEventListener('click', click, true)
     }
-  }, [paint, mixId])
+  }, [paint, mixId, within, glide])
 
   const onSelect = useCallback((b: string, el: string | null) => {
+    // One that was only peeking in comes all the way.
+    const r = document.querySelector(`[data-board="${b}"]`)?.getBoundingClientRect()
+    if (!el && r && view.current.k === 1 && (r.left < -4 || r.right > window.innerWidth + 4)) bring(b)
     setPick({ board: b, el })
     setPiece(null)
     setMenu(null)
-  }, [])
+  }, [bring])
   const onChange = useCallback((b: string, _side: number, el: El, more?: boolean) => changeEl(b, el, !more), [changeEl])
   const dropNow = useRef(dropEl)
   useEffect(() => {
@@ -1206,6 +1269,87 @@ export function MixStudio() {
     const t = setTimeout(() => dust.current?.ready(live.current?.pieces.filter((p) => !p.tossed).map((p) => p.url) ?? []), 2500)
     return () => clearTimeout(t)
   }, [sampled, away])
+
+  /** Pulled out of the cloud and let go over a canvas: it lands right there, about the size it looked. */
+  const drop = useRef(place)
+  useEffect(() => {
+    drop.current = place
+  })
+  const onGrab = useCallback(
+    (p: Piece, from: HTMLElement, e: PointerEvent) => {
+      const t = table.current
+      if (!t) return
+      setPiece(null)
+      setMenu(null)
+      document.body.dataset.mixHeld = '1'
+      const img = from.querySelector('img')!
+      const r = from.getBoundingClientRect()
+      const copy = img.cloneNode() as HTMLImageElement
+      copy.removeAttribute('class')
+      copy.className = 'mix-carried'
+      copy.style.cssText = ''
+      copy.style.width = `${r.width}px`
+      copy.style.height = `${r.height}px`
+      document.querySelector('.mix')!.append(copy)
+      from.classList.add('is-out')
+      // The sharp one, the size a canvas draws it.
+      const big = new Image()
+      big.src = sized(p.url, 900)
+      const ready = big.decode().catch(() => {})
+      let [x, y, scale] = [e.clientX, e.clientY, 1.15]
+      let over: HTMLElement | null = null
+      let frame = 0
+      const tick = () => {
+        // Held near an edge, the row comes along.
+        const box = t.getBoundingClientRect()
+        const push = y < box.top ? 0 : x < 44 ? 44 - x : x > window.innerWidth - 44 ? window.innerWidth - 44 - x : 0
+        if (push) {
+          view.current = within({ ...view.current, x: view.current.x + push * 0.16 })
+          paint()
+        }
+        const now = (document.elementFromPoint(x, y)?.closest('.mix-board:not(.is-empty)') as HTMLElement | null) ?? null
+        if (now !== over) {
+          over?.classList.remove('is-over')
+          now?.classList.add('is-over')
+          over = now
+          const b = now && live.current?.boards.find((v) => v.id === now.dataset.board)
+          const f = b && formatOf(b.format)
+          scale = now && f ? (p.w * placedAt(p, f.trim) * now.getBoundingClientRect().width) / f.trim.w / r.width : 1.15
+        }
+        copy.style.transform = `translate(${x - r.width / 2}px, ${y - r.height / 2}px) scale(${scale})`
+        frame = requestAnimationFrame(tick)
+      }
+      tick()
+      const move = (m: PointerEvent) => {
+        if (m.pointerId === e.pointerId) [x, y] = [m.clientX, m.clientY]
+      }
+      const end = (u: PointerEvent) => {
+        if (u.pointerId !== e.pointerId) return
+        window.removeEventListener('pointermove', move)
+        window.removeEventListener('pointerup', end)
+        window.removeEventListener('pointercancel', end)
+        cancelAnimationFrame(frame)
+        delete document.body.dataset.mixHeld
+        over?.classList.remove('is-over')
+        from.classList.remove('is-out')
+        if (over && u.type === 'pointerup') {
+          const o = over.getBoundingClientRect()
+          // Stays put until the real one has something to show.
+          void Promise.race([ready, new Promise((r) => setTimeout(r, 2500))]).then(() => setTimeout(() => copy.remove(), 60))
+          return drop.current(p, { board: over.dataset.board!, side: Number(over.dataset.side), x: (x - o.left) / o.width, y: (y - o.top) / o.height })
+        }
+        // Nowhere to land: back to where it came from.
+        const home = from.getBoundingClientRect()
+        copy.classList.add('is-home')
+        copy.style.transform = `translate(${home.left}px, ${home.top}px)`
+        setTimeout(() => copy.remove(), 260)
+      }
+      window.addEventListener('pointermove', move)
+      window.addEventListener('pointerup', end)
+      window.addEventListener('pointercancel', end)
+    },
+    [paint, within],
+  )
 
   const onPick = useCallback((id: string | null) => {
     setPiece(id)
@@ -1557,7 +1701,7 @@ export function MixStudio() {
               </button>
             )}
             <div ref={sky} className="mix-sky relative shrink-0">
-              <Cloud key={mix.id} pieces={mix.pieces} stage={stage === 'making'} picked={piece} onPick={onPick} onArrive={onArrive} />
+              <Cloud key={mix.id} pieces={mix.pieces} stage={stage === 'making'} picked={piece} onPick={onPick} onGrab={onGrab} onArrive={onArrive} />
               {(!inCloud || (stage === 'making' && inCloud < 7)) && (
                 <p className="mix-making" role="status">
                   {waves.has('site') ? 'Reading the website' : waves.has('plan') ? 'Working out the look, the words and what to draw' : cooking ? 'Drawing your ingredients' : ''}
@@ -1599,7 +1743,7 @@ export function MixStudio() {
             </div>
             </div>
 
-            {/* The table */}
+            {/* The row of canvases */}
             <main
               ref={table}
               className="mix-table"
@@ -1617,13 +1761,52 @@ export function MixStudio() {
                     const at = layout.at.get(b.id)
                     if (!f || !at) return null
                     return (
-                      <div key={b.id} className="absolute" style={{ left: at.x, top: at.y }}>
-                        <p className="mix-label">
+                      <div key={b.id} className="absolute" style={{ left: at.x, top: at.y, zIndex: menu === 'board' && pick?.board === b.id ? 5 : undefined }}>
+                        <button
+                          type="button"
+                          data-keep
+                          className="mix-label"
+                          style={{ maxWidth: Math.max(at.all, 150) }}
+                          disabled={!b.sides.length}
+                          aria-expanded={menu === 'board' && pick?.board === b.id}
+                          aria-label={`${f.name} menu`}
+                          onClick={() => {
+                            const open = menu === 'board' && pick?.board === b.id
+                            onSelect(b.id, null)
+                            if (!open) setMenu('board')
+                          }}
+                        >
                           <span className="font-semibold" style={{ color: 'var(--ink)' }}>
                             {f.name}
-                          </span>{' '}
-                          {busy[b.id] && b.sides.length ? busy[b.id] : f.size}
-                        </p>
+                          </span>
+                          {b.sides.length > 0 && <ChevronDown className="mix-label-arrow" aria-hidden />}
+                          <span className="truncate">{busy[b.id] && b.sides.length ? busy[b.id] : at.all > 200 ? f.size : ''}</span>
+                        </button>
+                        {menu === 'board' && pick?.board === b.id && (
+                          <div data-keep className="mix-panel mix-label-menu" style={{ top: Math.min(LABEL, layout.h - at.y - 176) }}>
+                            <button type="button" className="mix-btn" disabled={!!busy[b.id]} onClick={() => another(b.format, b)}>
+                              <RefreshCw size={16} aria-hidden /> Make a different one
+                            </button>
+                            <button type="button" className="mix-btn" disabled={exporting} onClick={() => downloadBoard(b, false)}>
+                              <Download size={16} aria-hidden /> {f.spec ? 'Print PDF, with bleed' : 'PNG, ready to post'}
+                            </button>
+                            <button type="button" className="mix-btn" disabled={exporting} onClick={() => downloadBoard(b, true)}>
+                              <PenLine size={16} aria-hidden /> SVG, to keep editing
+                            </button>
+                            <button
+                              type="button"
+                              className="mix-btn"
+                              onClick={() => {
+                                setUndo((u) => [...u.slice(-19), mix.boards])
+                                update(mix.id, (p) => ({ ...p, boards: p.boards.filter((x) => x.id !== b.id) }))
+                                setMenu(null)
+                                setPick(null)
+                              }}
+                            >
+                              <Trash2 size={16} aria-hidden /> Remove
+                            </button>
+                          </div>
+                        )}
                         <BoardView
                           board={b}
                           format={f}
@@ -1631,7 +1814,6 @@ export function MixStudio() {
                           pieces={mix.pieces}
                           facts={mix.facts}
                           width={at.w}
-                          stack={phone}
                           selected={pick?.board === b.id}
                           el={pick?.board === b.id ? pick.el : null}
                           busy={busy[b.id] ?? null}
@@ -1649,7 +1831,7 @@ export function MixStudio() {
                 {!waves.has('plan') &&
                   (mix.boards.length > 0 || !cooking) &&
                   layout.ghosts.map((g) => (
-                    <button key={g.key} type="button" data-keep className="mix-ghost absolute" style={{ left: g.x, top: g.y + 30, width: g.w, height: g.h }} onClick={() => void bakeBoard(mix.id, { format: g.key })} title={g.why}>
+                    <button key={g.key} type="button" data-keep className="mix-ghost absolute" style={{ left: g.x, top: g.y + LABEL, width: g.w, height: g.h }} onClick={() => another(g.key)} title={g.why}>
                       <span>
                         <span className="mix-ghost-name">{formatOf(g.key)!.name}</span>
                         {g.w > 170 && g.h > 120 && <span className="mix-ghost-why">{g.why}</span>}
@@ -1675,7 +1857,7 @@ export function MixStudio() {
               {menu === 'sizes' && (
                 <div data-keep className="mix-panel absolute right-3 top-[52px] z-20 p-1.5 w-[250px] max-h-[calc(100%-130px)] overflow-auto" style={{ touchAction: 'pan-y' }}>
                   {FORMATS.map((f) => (
-                    <button key={f.key} type="button" className="mix-btn w-full justify-between" disabled={!inCloud} onClick={() => { setMenu(null); void bakeBoard(mix.id, { format: f.key }) }}>
+                    <button key={f.key} type="button" className="mix-btn w-full justify-between" disabled={!inCloud} onClick={() => another(f.key)}>
                       {f.name}
                       <span className="text-[12.5px] font-normal" style={{ color: 'var(--soft)' }}>{f.size}</span>
                     </button>
@@ -1784,44 +1966,10 @@ export function MixStudio() {
                         <button type="button" className="mix-btn is-icon" onClick={() => dropEl(board.id, chosen.id)} title="Take it off" aria-label="Take it off">
                           <Trash2 size={17} />
                         </button>
-                      ) : text.trim() ? (
-                        <button type="button" className="mix-btn is-icon is-main" onClick={submit} aria-label="Change it">
+                      ) : (
+                        <button type="button" className="mix-btn is-icon is-main" disabled={!text.trim() || !!busy[board.id]} onClick={submit} aria-label="Change it">
                           <ArrowUp size={19} />
                         </button>
-                      ) : (
-                        <>
-                          <button type="button" className="mix-btn" disabled={!!busy[board.id]} onClick={() => void bakeBoard(mix.id, { format: board.format, board: board.id })}>
-                            <RefreshCw size={16} aria-hidden /> Bake again
-                          </button>
-                          <div className="relative">
-                            <button type="button" className="mix-btn is-icon" disabled={exporting || !board.sides.length} onClick={() => setMenu(menu === 'download' ? null : 'download')} title="Download" aria-label="Download" aria-expanded={menu === 'download'}>
-                              <Download size={17} />
-                            </button>
-                            {menu === 'download' && (
-                              <div className="mix-panel absolute right-0 bottom-[48px] p-1.5 w-[230px]">
-                                <button type="button" className="mix-btn w-full" onClick={() => downloadBoard(board, false)}>
-                                  {boardFormat.spec ? 'Print PDF, with bleed' : 'PNG, ready to post'}
-                                </button>
-                                <button type="button" className="mix-btn w-full" onClick={() => downloadBoard(board, true)}>
-                                  SVG, to keep editing
-                                </button>
-                              </div>
-                            )}
-                          </div>
-                          <button
-                            type="button"
-                            className="mix-btn is-icon"
-                            title="Remove this piece"
-                            aria-label="Remove this piece"
-                            onClick={() => {
-                              setUndo((u) => [...u.slice(-19), mix.boards])
-                              update(mix.id, (p) => ({ ...p, boards: p.boards.filter((b) => b.id !== board.id) }))
-                              setPick(null)
-                            }}
-                          >
-                            <Trash2 size={17} />
-                          </button>
-                        </>
                       )}
                     </>
                   ) : (
