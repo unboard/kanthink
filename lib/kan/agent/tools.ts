@@ -479,7 +479,7 @@ const makeVideoTool: AgentTool = {
 }
 
 /** Words they might use for a model, matched against the catalog: "Astra", "gpt 6.3 astra", "sonnet". */
-async function findNamedModel(name: string) {
+export async function findNamedModel(name: string) {
   const { MODEL_CATALOG } = await import('@/lib/ai/modelCatalog')
   const want = name.toLowerCase().replace(/[^a-z0-9.]+/g, ' ').trim()
   const all = MODEL_CATALOG.flatMap((g) => g.models.map((m) => ({ provider: g.provider, model: m.model, label: m.label })))

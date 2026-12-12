@@ -10,6 +10,7 @@ import {
   nightGlows, sharedMaterials, shroomFigure, townHall, townscape, windowMaterials, type Built, type Filler,
   portalDoor,
   zooGate,
+  theaterHouse,
 } from './models';
 import type { BotStatus, CityData, CityPlot, Pick } from './types';
 import { buildMarket as buildStrip, inRect, NEW_MS, type Market as Strip } from './market';
@@ -168,7 +169,7 @@ export interface PlayerKit {
 export type ViewMode = 'map' | 'walk' | 'drive' | 'ride' | 'fly';
 
 /** The place you're next to in first person: a building, or an app in the Market. */
-export interface Near { kind: 'plot' | 'app' | 'bot' | 'car' | 'portal' | 'zoo' | 'sprout' | 'game'; id: string; name: string }
+export interface Near { kind: 'plot' | 'app' | 'bot' | 'car' | 'portal' | 'zoo' | 'theater' | 'sprout' | 'game'; id: string; name: string }
 
 const FOG: Record<Sky, string> = { dawn: '#f2c3b4', day: '#d7ecfa', dusk: '#b98aa9', night: '#2a2150' };
 
@@ -199,6 +200,8 @@ export class CityEngine {
   private portalAt: Vec | null = null;
   /** The gate to the zoo, on the park's other path. */
   private zooAt: Vec | null = null;
+  /** The Theater, at the east end of the park's path. */
+  private theaterAt: Vec | null = null;
   private paused = false;
   private dragX = 0;
   /** The resident you're talking with. */
@@ -1006,6 +1009,15 @@ export class CityEngine {
     this.addPickable(zg.group, { kind: 'zoo' });
     this.zooAt = { x: pkc.x - 7.6, z: pkc.z };
     this.fixedLabels.push({ el: this.makeLabel('Omaha Zoo', 'zoo', () => this.cb.onPick({ kind: 'zoo' })), pos: new THREE.Vector3(pkc.x - 7.6, GROUND_Y + 7.4, pkc.z), always: true });
+    // At the east end, the Theater, where Kan makes videos.
+    const th2 = theaterHouse();
+    th2.group.position.set(pkc.x + 7.6, GROUND_Y, pkc.z);
+    th2.group.rotation.y = -Math.PI / 2;
+    this.city.add(th2.group);
+    this.ticks.push(th2.tick);
+    this.addPickable(th2.group, { kind: 'theater' });
+    this.theaterAt = { x: pkc.x + 7.6, z: pkc.z };
+    this.fixedLabels.push({ el: this.makeLabel('The Theater', 'zoo', () => this.cb.onPick({ kind: 'theater' })), pos: new THREE.Vector3(pkc.x + 9.2, GROUND_Y + th2.top + 0.6, pkc.z), always: true });
 
     // Every channel's building. One that wasn't here last time rises out of the ground.
     // So does one that just moved to another neighborhood.
@@ -2599,6 +2611,10 @@ export class CityEngine {
       const d = Math.hypot(this.zooAt.x - p.x, this.zooAt.z - p.z);
       if (d < (this.mode === 'walk' ? 5 : 8) && d < bestD) { best = { kind: 'zoo', id: 'zoo', name: 'the Omaha Zoo' }; bestD = d; }
     }
+    if (this.theaterAt && !flying) {
+      const d = Math.hypot(this.theaterAt.x - p.x, this.theaterAt.z - p.z);
+      if (d < (this.mode === 'walk' ? 5 : 8) && d < bestD) { best = { kind: 'theater', id: 'theater', name: 'the Theater' }; bestD = d; }
+    }
     for (const l of this.games?.lots ?? []) {
       if (flying) break;
       const d = Math.min(Math.hypot(l.door.x - p.x, l.door.z - p.z), Math.hypot(l.center.x - p.x, l.center.z - p.z) + 2);
@@ -2806,7 +2822,7 @@ export class CityEngine {
     }
     const hits = ray.intersectObjects(this.pickables, false);
     // The Freeway's door and the zoo's gate stand inside the park; they win over the park around them.
-    const door = hits.find((h) => { const k = (h.object.userData.pick as Pick | undefined)?.kind; return k === 'portal' || k === 'zoo'; });
+    const door = hits.find((h) => { const k = (h.object.userData.pick as Pick | undefined)?.kind; return k === 'portal' || k === 'zoo' || k === 'theater'; });
     return ((door ?? hits[0])?.object.userData.pick as Pick | undefined) ?? null;
   }
 

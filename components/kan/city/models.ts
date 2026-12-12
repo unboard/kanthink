@@ -1806,3 +1806,84 @@ export function portalDoor(): { group: THREE.Group; tick: (t: number) => void } 
     },
   };
 }
+
+/**
+ * The Theater (/theater): a little movie palace in Central Park, curtains open, marquee
+ * lit, a film reel turning on the roof. Its front is local +z.
+ */
+export function theaterHouse(): { group: THREE.Group; tick: (t: number) => void; top: number } {
+  const g = dyn(new THREE.Group());
+  const red = mat('#9f1239');
+  const trim = mat('#fbbf24', { metal: 0.4, rough: 0.4 });
+  // The hall, set back so the front lines up with the path.
+  box(g, 5, 3.6, 3.6, red, 0, 0, -1.6);
+  box(g, 5.3, 0.3, 3.9, trim, 0, 3.6, -1.6);
+  // The front: a dark doorway with the curtains drawn back, a screen glowing inside.
+  box(g, 2.2, 2.2, 0.1, mat('#1c0a10'), 0, 0, 0.21);
+  const screen = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 0.9), new THREE.MeshStandardMaterial({ color: '#bfdbfe', emissive: '#93c5fd', emissiveIntensity: 1.2 }));
+  screen.position.set(0, 1.3, 0.27);
+  g.add(screen);
+  for (const s of [-1, 1]) {
+    const c = box(g, 0.45, 2.3, 0.18, mat('#e11d48'), s * 1.05, 0, 0.3);
+    c.rotation.y = s * 0.2;
+    box(g, 0.35, 3.6, 0.35, trim, s * 2.35, 0, 0.15);
+  }
+  // The marquee: a lit sign over the door, both faces.
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 128;
+  const x = c.getContext('2d')!;
+  x.fillStyle = '#1c0a10';
+  x.fillRect(0, 0, 512, 128);
+  x.fillStyle = '#fde68a';
+  x.font = '800 62px Georgia, serif';
+  x.textAlign = 'center';
+  x.textBaseline = 'middle';
+  x.fillText('THE THEATER', 256, 58);
+  x.font = '600 22px ui-sans-serif, system-ui, sans-serif';
+  x.fillStyle = '#fca5a5';
+  x.fillText('NOW SHOWING · YOUR VIDEOS', 256, 104);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  box(g, 4.8, 1.1, 0.5, mat('#3f0d1a'), 0, 2.45, 0.45);
+  const sign = new THREE.Mesh(new THREE.PlaneGeometry(4.5, 1.05), new THREE.MeshBasicMaterial({ map: tex }));
+  sign.position.set(0, 3.0, 0.71);
+  g.add(sign);
+  // Bulbs round the marquee, chasing.
+  const on = new THREE.MeshStandardMaterial({ color: '#fef3c7', emissive: '#fbbf24', emissiveIntensity: 1.4 });
+  const off = new THREE.MeshStandardMaterial({ color: '#fef3c7', emissive: '#fbbf24', emissiveIntensity: 0.15 });
+  const bulbs: THREE.Mesh[] = [];
+  for (let i = 0; i < 12; i++) {
+    for (const y of [2.47, 3.53]) {
+      const b = new THREE.Mesh(new THREE.SphereGeometry(0.07, 6, 5), on);
+      b.position.set(-2.2 + (i * 4.4) / 11, y, 0.73);
+      g.add(b);
+      bulbs.push(b);
+    }
+  }
+  // A film reel on the roof.
+  const reel = new THREE.Group();
+  reel.position.set(0, 4.9, -1.6);
+  g.add(reel);
+  const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 0.95, 0.18, 20), mat('#d1d5db', { metal: 0.6, rough: 0.35 }));
+  disc.rotation.x = Math.PI / 2;
+  reel.add(disc);
+  for (let k = 0; k < 5; k++) {
+    const a = (k / 5) * Math.PI * 2;
+    const hole = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.2, 10), mat('#374151'));
+    hole.rotation.x = Math.PI / 2;
+    hole.position.set(Math.cos(a) * 0.52, Math.sin(a) * 0.52, 0);
+    reel.add(hole);
+  }
+  cyl(g, 0.12, 0.12, 0.9, trim, 0, 3.9, -1.6, 8);
+  return {
+    group: g,
+    top: 6,
+    tick: (t) => {
+      reel.rotation.z = -t * 0.9;
+      const step = Math.floor(t * 6);
+      bulbs.forEach((b, i) => { b.material = (Math.floor(i / 2) + step) % 3 === 0 ? off : on; });
+      (screen.material as THREE.MeshStandardMaterial).emissiveIntensity = 0.9 + Math.sin(t * 7) * 0.25 + Math.sin(t * 2.3) * 0.15;
+    },
+  };
+}

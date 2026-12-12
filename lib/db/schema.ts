@@ -2375,3 +2375,21 @@ export const madeSettings = sqliteTable('made_settings', {
   createdAt: integer('created_at', { mode: 'timestamp' }).$defaultFn(() => new Date()),
   updatedAt: integer('updated_at', { mode: 'timestamp' }).$defaultFn(() => new Date()),
 })
+
+/** The Theater (/theater): a short video, its shot written by one model and filmed by Gemini Omni. */
+export const theaterVideos = sqliteTable('theater_videos', {
+  id: text('id').primaryKey(),
+  ownerId: text('owner_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  /** What they asked for, in their words. */
+  idea: text('idea').notNull(),
+  /** The shot as the writer wrote it (and they may have edited), which is what was filmed. */
+  script: text('script').notNull(),
+  /** Label of the model that wrote the shot. */
+  writer: text('writer'),
+  url: text('url').notNull(),
+  seconds: integer('seconds').notNull(),
+  aspect: text('aspect').notNull(),
+  createdAt: integer('created_at', { mode: 'timestamp' }).$defaultFn(() => new Date()),
+}, (table) => [
+  index('theater_videos_owner_idx').on(table.ownerId, table.createdAt),
+])

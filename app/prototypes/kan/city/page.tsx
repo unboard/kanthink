@@ -425,6 +425,7 @@ export default function CityPage() {
     setBoard(null);
     if (p?.kind === 'portal') { setPick(null); setFreeway(true); return; }
     if (p?.kind === 'zoo') { setPick(null); setZoo(true); return; }
+    if (p?.kind === 'theater') { setPick(null); window.location.assign('/theater'); return; }
     // A lot in the Game Park: off to play it.
     if (p?.kind === 'game') { setPick(null); window.location.assign(GAMES[p.id].path); return; }
     // Kan is a conversation, not a panel: tapping it opens its thread.

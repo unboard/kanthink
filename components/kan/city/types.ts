@@ -19,6 +19,8 @@ export type Pick =
   | { kind: 'portal' }
   /** The gate in the park to the zoo. */
   | { kind: 'zoo' }
+  /** The Theater in the park: opens /theater. */
+  | { kind: 'theater' }
   | { kind: 'proposal'; name: string }
   | { kind: 'free' }
   | { kind: 'arrivals' }

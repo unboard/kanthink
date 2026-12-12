@@ -35,6 +35,13 @@ export const PRODUCT_UPDATE_KIND_LABELS: Record<ProductUpdateKind, string> = {
 
 export const PRODUCT_UPDATES: ProductUpdate[] = [
   {
+    id: 'the-theater',
+    date: '2026-12-11',
+    kind: 'capability',
+    title: 'The Theater: make videos in Kan City',
+    body: 'A new theater in Central Park (or /theater). Say what the video is, GPT-6.3 Astra writes the shot, Gemini Omni films a 5–15 second clip with sound; change the shot and film it again any time.',
+  },
+  {
     id: 'kan-makes-videos-and-uses-named-models',
     date: '2026-12-11',
     kind: 'capability',
