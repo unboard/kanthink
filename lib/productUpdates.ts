@@ -39,7 +39,7 @@ export const PRODUCT_UPDATES: ProductUpdate[] = [
     date: '2026-12-12',
     kind: 'workflow',
     title: 'The Mix: one row of designs, and ingredients you can drag',
-    body: 'Your designs now sit side by side, so you just swipe left and right. Drag any ingredient onto a design, or tap a design’s name to make a different version next to it.',
+    body: 'Your designs now sit side by side, so you just swipe left and right. Drag any ingredient onto a design, or tap a design’s name to make a different version next to it. Tap anything on a design to move it behind or in front of what it touches.',
   },
   {
     id: 'the-mix-type-in-place',

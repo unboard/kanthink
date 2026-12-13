@@ -9,8 +9,9 @@ import { buildPrintPdf } from '@/lib/print/pdf'
 import { loadFonts, look, mend, sideImage, sideVector, sized } from '@/lib/mix/browser'
 import { FORMATS, formatOf } from '@/lib/mix/formats'
 import { FACT_BLANKS, type Board, type El, type Facts, type MixProject, type Piece, type PieceEl, type Plan, type Role, type Side, type Site, fillFacts } from '@/lib/mix/types'
+import { restack } from '@/lib/mix/stack'
 import { zip } from '@/lib/mix/zip'
-import { BoardView } from './BoardView'
+import { BoardView, boxOf } from './BoardView'
 import { Cloud } from './Cloud'
 import { Dust } from './dust'
 import { mergeMixes } from '@/lib/mix/merge'
@@ -32,6 +33,18 @@ const WAVES: Record<Wave, { op: string; from?: number; label: string }> = {
   scenes: { op: 'scenes', label: 'scenes' },
 }
 const FIRST_BAKES = 4
+
+/** Two sheets, with the solid one being yours: behind the other, or in front of it. */
+const Order = ({ back }: { back?: boolean }) => {
+  const other = <rect x="8.25" y="8.25" width="10" height="10" rx="2" fill="var(--sheet)" stroke="currentColor" strokeWidth="1.6" />
+  return (
+    <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden>
+      {!back && other}
+      <rect x="1.5" y="1.5" width="11.5" height="11.5" rx="2.4" fill="currentColor" stroke="var(--sheet)" strokeWidth={back ? 0 : 1.4} />
+      {back && other}
+    </svg>
+  )
+}
 /** How big an ingredient starts out on a canvas: board units per picture pixel. */
 const placedAt = (p: Piece, trim: { w: number; h: number }) => Math.min((trim.w * 0.45) / p.w, (trim.h * 0.45) / p.h)
 /** Room kept over the row for its buttons, and under it for the one input. */
@@ -691,6 +704,20 @@ export function MixStudio() {
     setUndo((u) => [...u.slice(-19), mix.boards])
     setBoard(mix.id, boardId, (b) => ({ ...b, sides: b.sides.map((s) => ({ ...s, els: s.els.filter((x) => x.id !== id) })) }))
     setPick({ board: boardId, el: null })
+  }
+
+  /** The chosen thing's canvas with it one step further back or forward, when there's a step to take. */
+  const stepped = (by: -1 | 1): Board | null => {
+    if (!board || !boardFormat || !plan || !mix || !chosen) return null
+    const side = board.sides.findIndex((s) => s.els.some((x) => x.id === chosen.id))
+    const els = side < 0 ? null : restack(board.sides[side].els, chosen.id, by, boardFormat.trim, mix.pieces, (x) => boxOf(x, plan, mix.facts))
+    return els && { ...board, sides: board.sides.map((s, i) => (i === side ? { ...s, els } : s)) }
+  }
+  const [behind, inFront] = [stepped(-1), stepped(1)]
+  const restackTo = (next: Board | null) => {
+    if (!mix || !next) return
+    setUndo((u) => [...u.slice(-19), mix.boards])
+    setBoard(mix.id, next.id, () => next)
   }
 
   /** Another ingredient that can do the same job: same role, nearest shape. */
@@ -1961,6 +1988,16 @@ export function MixStudio() {
                         <button type="button" className="mix-btn" onClick={swap}>
                           <Replace size={17} aria-hidden /> Swap
                         </button>
+                      )}
+                      {chosen && !typing && (
+                        <>
+                          <button type="button" className="mix-btn is-icon" disabled={!behind} onClick={() => restackTo(behind)} title="Send back" aria-label="Send back">
+                            <Order back />
+                          </button>
+                          <button type="button" className="mix-btn is-icon" disabled={!inFront} onClick={() => restackTo(inFront)} title="Bring forward" aria-label="Bring forward">
+                            <Order />
+                          </button>
+                        </>
                       )}
                       {chosen ? (
                         <button type="button" className="mix-btn is-icon" onClick={() => dropEl(board.id, chosen.id)} title="Take it off" aria-label="Take it off">

@@ -75,7 +75,7 @@ const SideArt = memo(function SideArt({ side, held, live, format, plan, pieces, 
   )
 })
 
-const boxOf = (el: El, plan: Plan, facts: Facts): Box => (el.t === 'words' ? fitWords(el, plan, facts, measure).ink : el)
+export const boxOf = (el: El, plan: Plan, facts: Facts): Box => (el.t === 'words' ? fitWords(el, plan, facts, measure).ink : el)
 
 interface Props {
   board: Board
@@ -242,10 +242,15 @@ export const BoardView = memo(function BoardView({ board, format, plan, pieces, 
             className={`mix-board${selected ? ' is-on' : ''}${shaped ? ' is-shaped' : ''}${board.sides.length ? '' : ' is-empty'}`}
             style={{ width, height }}
             onPointerDown={(e) => {
+              // A finger's drag ends without a click, so the next tap starts clean.
+              moved.current = false
               if (!selected || !board.sides.length) return
               const id = (e.target as Element).closest('[data-el]')?.getAttribute('data-el')
-              const item = side.els.find((x) => x.id === id)
-              if (item && item.id === el) start(e, i, item, 'move')
+              if (!chosen || !b) return
+              // Something sent behind others still moves from anywhere on it. A tap goes to what's on top.
+              const at = spot(e)
+              const inside = at.x >= b.x && at.x <= b.x + b.w && at.y >= b.y && at.y <= b.y + b.h
+              if (id === el || inside) start(e, i, chosen, 'move')
             }}
             // Keeps the keyboard up while the cursor is being put somewhere else in the same words.
             onMouseDown={(e) => writing && (e.target as Element).closest('[data-el]')?.getAttribute('data-el') === el && e.preventDefault()}
