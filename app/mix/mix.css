@@ -170,6 +170,7 @@
   overflow: auto hidden;
   scrollbar-width: none;
   overscroll-behavior-x: contain;
+  touch-action: none;
 }
 .mix-cloud::-webkit-scrollbar {
   display: none;
@@ -184,9 +185,9 @@
   top: 0;
   transition: transform 0.9s cubic-bezier(0.22, 0.8, 0.24, 1), opacity 0.25s;
 }
-/* Swipes the cloud sideways; pulled down, it comes out. */
+/* Swipes the cloud sideways; pulled down, it comes out. Both are worked out in Cloud.tsx. */
 .mix .mix-piece {
-  touch-action: pan-x;
+  touch-action: none;
   -webkit-touch-callout: none;
 }
 .mix-piece.is-out {

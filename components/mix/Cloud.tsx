@@ -1,6 +1,6 @@
 'use client'
 
-import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { sized } from '@/lib/mix/browser'
 import type { Piece } from '@/lib/mix/types'
 
@@ -122,34 +122,96 @@ export const Cloud = memo(function Cloud({
     })
   }, [shown, place, stage, onArrive])
 
-  // Sideways still swipes the cloud on a phone; pulling a piece down takes it out.
+  // A finger swipes the cloud, at whatever slant a thumb makes; only straight down takes a piece
+  // out. The browser's own scrolling gives up on a swipe that starts a little crooked, so the
+  // swipe is done here. A mouse takes a piece any way it's pulled, and swipes from between them.
+  const field = useRef<HTMLDivElement>(null)
+  const glide = useRef(0)
   const pulled = useRef(false)
-  const pull = (p: Piece, e: React.PointerEvent<HTMLButtonElement>) => {
-    if (e.button || stage) return
-    pulled.current = false
-    const { pointerId, clientX, clientY, pointerType, currentTarget: el } = e
+  useEffect(() => () => cancelAnimationFrame(glide.current), [])
+  const down = (e: React.PointerEvent<HTMLDivElement>) => {
+    const el = box.current
+    const f = field.current
+    if (e.button || !e.isPrimary || stage || !el || !f) return
+    // Stopping it mid-glide isn't choosing what's under the finger.
+    pulled.current = glide.current !== 0
+    cancelAnimationFrame(glide.current)
+    glide.current = 0
+    const { pointerId, clientX, clientY, pointerType } = e
+    const from = (e.target as Element).closest<HTMLElement>('[data-piece]')
+    const p = from && shown.find((q) => q.id === from.dataset.piece)
+    const mouse = pointerType === 'mouse'
+    let swiping = false
+    let x0 = clientX
+    let pos = el.scrollLeft
+    let start = pos
+    let trail: [number, number][] = []
+    const max = () => el.scrollWidth - el.clientWidth
     const move = (m: PointerEvent) => {
       if (m.pointerId !== pointerId) return
-      const dx = Math.abs(m.clientX - clientX)
+      const dx = m.clientX - clientX
       const dy = m.clientY - clientY
-      if (pointerType === 'mouse' ? Math.hypot(dx, dy) < 6 : dy < 9 || dy < dx) return
-      stop()
-      pulled.current = true
-      onGrab(p, el, m)
+      if (!swiping) {
+        if (Math.hypot(dx, dy) < (mouse ? 6 : 9)) return
+        if (p && from && (mouse || dy > Math.abs(dx) * 1.5)) {
+          // A little further before it counts, as a swipe may only have started crooked.
+          if (!mouse && dy < 16) return
+          stop()
+          pulled.current = true
+          return onGrab(p, from, m)
+        }
+        swiping = true
+        pulled.current = true
+        x0 = m.clientX
+        start = el.scrollLeft
+        f.style.transition = 'none'
+      }
+      const to = start + x0 - m.clientX
+      pos = Math.max(0, Math.min(max(), to))
+      el.scrollLeft = pos
+      // Past the end it gives a little, so it's clear that's the end.
+      f.style.translate = to === pos ? '' : `${((pos - to) * 0.3).toFixed(1)}px 0`
+      trail.push([m.timeStamp, m.clientX])
+      trail = trail.filter((q) => m.timeStamp - q[0] < 90)
     }
     const stop = () => {
       window.removeEventListener('pointermove', move)
-      window.removeEventListener('pointerup', stop)
-      window.removeEventListener('pointercancel', stop)
+      window.removeEventListener('pointerup', end)
+      window.removeEventListener('pointercancel', end)
+    }
+    const end = (u: PointerEvent) => {
+      if (u.pointerId !== pointerId) return
+      stop()
+      if (!swiping) return
+      f.style.transition = 'translate 0.35s cubic-bezier(0.2, 0.8, 0.2, 1)'
+      f.style.translate = ''
+      const [first, last] = [trail[0], trail[trail.length - 1]]
+      if (!first || last[0] - first[0] < 8 || u.timeStamp - last[0] > 60) return
+      let v = -(last[1] - first[1]) / (last[0] - first[0])
+      let then = performance.now()
+      const on = (now: number) => {
+        const dt = Math.min(40, Math.max(0, now - then))
+        then = now
+        pos += v * dt
+        v *= Math.exp(-dt / 325)
+        const at = Math.max(0, Math.min(max(), pos))
+        el.scrollLeft = at
+        glide.current = at !== pos || Math.abs(v) < 0.02 ? 0 : requestAnimationFrame(on)
+      }
+      glide.current = requestAnimationFrame(on)
     }
     window.addEventListener('pointermove', move)
-    window.addEventListener('pointerup', stop)
-    window.addEventListener('pointercancel', stop)
+    window.addEventListener('pointerup', end)
+    window.addEventListener('pointercancel', end)
+  }
+  const pick = (id: string | null) => {
+    if (pulled.current) pulled.current = false
+    else onPick(id)
   }
 
   return (
-    <div ref={box} className="mix-cloud" onClick={(e) => e.target === e.currentTarget && onPick(null)}>
-      <div className="mix-cloud-field" style={{ width: place.width || '100%' }} onClick={(e) => e.target === e.currentTarget && onPick(null)}>
+    <div ref={box} className="mix-cloud" onPointerDown={down} onClick={(e) => e.target === e.currentTarget && pick(null)}>
+      <div ref={field} className="mix-cloud-field" style={{ width: place.width || '100%' }} onClick={(e) => e.target === e.currentTarget && pick(null)}>
         {shown.map((p) => {
           const at = place.at.get(p.id)
           if (!at) return null
@@ -168,9 +230,12 @@ export const Cloud = memo(function Cloud({
               data-piece={p.id}
               aria-label={p.name}
               aria-pressed={picked === p.id}
-              onPointerDown={(e) => pull(p, e)}
               onContextMenu={(e) => e.preventDefault()}
-              onClick={() => (pulled.current ? (pulled.current = false) : onPick(picked === p.id ? null : p.id))}
+              onClick={(e) => {
+                // A key press has no pointer before it.
+                if (!e.detail) pulled.current = false
+                pick(picked === p.id ? null : p.id)
+              }}
               className={`mix-piece${picked === p.id ? ' is-picked' : ''}${picked && picked !== p.id ? ' is-dim' : ''}`}
               style={{ width: w, height: h, transform: `translate3d(${Math.round(at.x - w / 2)}px, ${Math.round(at.y - h / 2)}px, 0)` }}
             >
