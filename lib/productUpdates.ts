@@ -35,6 +35,13 @@ export const PRODUCT_UPDATE_KIND_LABELS: Record<ProductUpdateKind, string> = {
 
 export const PRODUCT_UPDATES: ProductUpdate[] = [
   {
+    id: 'the-mix-colors-for-this-one',
+    date: '2026-12-14',
+    kind: 'capability',
+    title: 'The Mix: give one mix its own colors',
+    body: 'Mixes use your business’s colors unless you say otherwise. Write “breast cancer awareness” or “in teal and gold” and the pixels change as you type, then the ingredients and designs follow. Tap the color dots to change them or go back to yours.',
+  },
+  {
     id: 'the-mix-businesses-and-fills',
     date: '2026-12-14',
     kind: 'capability',

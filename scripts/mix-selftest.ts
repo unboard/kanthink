@@ -39,7 +39,8 @@ async function cloud(ctx: { userId: string; apiKey: string }, prompt: string, wa
   const secs = () => `${((Date.now() - t0) / 1000).toFixed(0)}s`
   const before = was && { pieces: was.pieces, style: was.plan!.style, fonts: was.plan!.fonts }
   const site = was && { name: was.facts.name, phone: was.facts.phone, web: was.facts.web, about: was.prompt, text: '', colors: was.plan!.palette.map((c) => c.hex), fonts: [was.plan!.fonts.display, was.plan!.fonts.text] }
-  const { plan, keep, cents } = await makePlan(ctx, prompt, [], [], site, before)
+  const { tintIn } = await import('../lib/mix/tint')
+  const { plan, keep, cents } = await makePlan(ctx, prompt, [], [], site, before, tintIn(prompt) ?? undefined)
   const kept = was?.pieces.filter((x) => keep.includes(x.id)) ?? []
   if (was) console.log(`kept ${kept.length}: ${kept.map((x) => x.name).join(', ')}`)
   console.log(`plan ${secs()} ${cents.toFixed(1)}¢\n  ${plan.style}\n  ${plan.hows?.map((h) => `[${h.name}] ${h.how}`).join('\n  ')}\n  ${plan.palette.map((c) => `${c.hex} ${c.name}`).join(', ')}\n  ${plan.fonts.display} ${plan.fonts.displayWeight} + ${plan.fonts.text}\n  ${plan.words.join(' | ')}\n  ${plan.formats.map((f) => `${f.key} (${f.why})`).join(', ')}`)

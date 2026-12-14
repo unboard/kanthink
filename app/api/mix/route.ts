@@ -5,6 +5,7 @@ import { rememberBrand } from '@/lib/mix/server/brand'
 import { cleanLogo, lift, readSite, study } from '@/lib/mix/server/harvest'
 import { addPieces, makeCutouts, makeScenes, makeSurfaces, sheetOf } from '@/lib/mix/server/ingredients'
 import { makePlan, type Before } from '@/lib/mix/server/plan'
+import type { Tint } from '@/lib/mix/tint'
 import type { Facts, Piece, Plan, Side, Site } from '@/lib/mix/types'
 import { isOwnImageUrl } from '@/lib/print/server/images'
 import { printProviderKeys, recordPrintUsage } from '@/lib/print/server/meter'
@@ -16,7 +17,7 @@ import { printUser } from '@/lib/print/server/store'
  *
  *   site     { url }                                          → { site, images, brand }   read a website, and remember it as a brand kit
  *   logo     { url }                                          → { image }   a logo made sharp, off its white box
- *   plan     { prompt?, images?, wanted?, site?, before? }    → { plan, attached, keep }  needs one of the first two or site. before is what the brand has from earlier mixes, keep the ids that come along
+ *   plan     { prompt?, images?, wanted?, site?, before?, tint? }    → { plan, attached, keep }  needs one of the first two or site. before is what the brand has from earlier mixes, keep the ids that come along
  *   lift     { plan, images, borrow? }                        → { pictures, pieces, style, colors }   take things out of photos
  *   study    { plan, images, wish? }                          → { recipe, pieces }   how a picture works, and what this mix needs to make one like it
  *   cutouts  { plan, sheet: 0|1|2, refs? }                    → { pieces }   sixteen cutouts, made one way
@@ -66,6 +67,12 @@ function readBefore(v: unknown): Before | undefined {
   return { pieces, style: text(b.style, 1600), fonts: { display: text(b.fonts?.display, 40), displayWeight: 400, text: text(b.fonts?.text, 40) } }
 }
 
+function readTint(v: unknown): Tint | undefined {
+  const t = v as Partial<Tint> | null | undefined
+  const hexes = texts(t?.hexes, 6, 7).filter((h) => /^#[0-9a-f]{6}$/i.test(h))
+  return hexes.length ? { name: text(t!.name, 40).replace(/["\n]/g, ' '), hexes } : undefined
+}
+
 function readSides(v: unknown): Side[] | undefined {
   if (!Array.isArray(v) || !v.length || JSON.stringify(v).length > 60_000) return undefined
   return (v as Side[]).every((s) => s && typeof s.bg === 'string' && Array.isArray(s.els)) ? (v as Side[]).slice(0, 4) : undefined
@@ -98,7 +105,7 @@ export async function POST(request: Request) {
         const site = readSiteNotes(body.site)
         if (!prompt && !images.length && !site) return NextResponse.json({ error: 'Say what you’re making.' }, { status: 400 })
         const wanted = Array.isArray(body.wanted) ? body.wanted.filter((k): k is string => typeof k === 'string' && !!formatOf(k)).slice(0, 8) : []
-        result = await makePlan(ctx, prompt, images, wanted, site, readBefore(body.before))
+        result = await makePlan(ctx, prompt, images, wanted, site, readBefore(body.before), readTint(body.tint))
         break
       }
       case 'site': {

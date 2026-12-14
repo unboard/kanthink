@@ -160,6 +160,8 @@ export interface MixProject {
   facts: Facts
   /** The brand kit it was made for. */
   brand?: string
+  /** The colors asked for, when they aren't the business's own. */
+  tint?: string
   cents: number
   createdAt: number
   updatedAt: number

@@ -1,12 +1,14 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
-import { ArrowUp, Camera, Check, Images, LayoutTemplate, X } from 'lucide-react'
+import { ArrowUp, Camera, Check, Images, LayoutTemplate, Palette, X } from 'lucide-react'
 import { sized } from '@/lib/mix/browser'
 import { formatOf, type Format } from '@/lib/mix/formats'
 import { occasions } from '@/lib/mix/occasions'
+import { offer, tintIn, type Tint } from '@/lib/mix/tint'
 import type { MixProject } from '@/lib/mix/types'
 import type { PrintBrand } from '@/lib/print/types'
+import { Colors, Dots } from './Colors'
 import { Flock } from './flock'
 import { IDEAS } from './ideas'
 import { Formats, Sheet } from './Sheet'
@@ -91,7 +93,7 @@ export function Start({
   signIn: () => void
   ready: boolean
   /** Off to the making, in the colors the flock was flying. */
-  go: (colors: string[]) => void
+  go: (colors: string[], tint: Tint | null) => void
   /** This business's first, then the rest. */
   mixes: MixProject[]
   openMix: (m: MixProject) => void
@@ -99,9 +101,14 @@ export function Start({
   addToOther: (o: MixProject) => void
   cost: string
 }) {
-  const [sheet, setSheet] = useState<'pictures' | 'pieces' | null>(null)
+  const [sheet, setSheet] = useState<'pictures' | 'pieces' | 'colors' | null>(null)
   const [off, setOff] = useState(false)
   const field = useRef<HTMLTextAreaElement>(null)
+  // Its own colors, unless the words ask for others or somebody picks. Picking settles it.
+  const [picked, setPicked] = useState<Tint | null | undefined>(undefined)
+  const said = tintIn(text)
+  const tint = picked === undefined ? said : picked
+  const hexes = brand?.data.colors.map((c) => c.hex) ?? []
   const set = !!(text.trim() || attached.length || brand) && !uploading && !reading && ready
 
   // A keyboard leaves about half a phone: the cloud and the box share what's left.
@@ -157,11 +164,12 @@ export function Start({
 
   // It flies in the colors of whatever was brought last: a picture, or the business.
   const newest = attached[attached.length - 1]?.url
-  const feathers = brand?.data.colors.map((c) => c.hex).join() ?? ''
+  const feathers = (tint?.hexes ?? hexes).join()
+  const tinted = !!tint
   useEffect(() => {
     if (!up) return
     const own = feathers ? feathers.split(',') : null
-    if (!newest) return flock.current?.colors(own)
+    if (!newest || tinted) return flock.current?.colors(own)
     let gone = false
     load(sized(newest, 160))
       .then((img) => !gone && flock.current?.colors(colorsOf(img)))
@@ -169,7 +177,7 @@ export function Start({
     return () => {
       gone = true
     }
-  }, [newest, feathers, up])
+  }, [newest, feathers, tinted, up])
   useEffect(() => flock.current?.churn(uploading || !!reading), [uploading, reading, up])
 
   useEffect(() => {
@@ -194,11 +202,11 @@ export function Start({
     if (signedOut) return signIn()
     if (!set || off) return
     field.current?.blur()
-    const colors = flock.current?.feathers ?? brand?.data.colors.map((c) => c.hex) ?? []
-    if (still.current || !flock.current) return go(colors)
+    const colors = tint?.hexes ?? flock.current?.feathers ?? hexes
+    if (still.current || !flock.current) return go(colors, tint)
     setOff(true)
     flock.current.leave()
-    setTimeout(() => go(colors), 620)
+    setTimeout(() => go(colors, tint), 620)
   }
   const reach = (e: React.PointerEvent) => {
     const m = main.current!.getBoundingClientRect()
@@ -258,8 +266,12 @@ export function Start({
               <LayoutTemplate size={19} aria-hidden />
               <span className={made.length ? '' : 'mix-add-name'}>{made.length === 1 ? made[0].name : made.length ? `${made.length} designs` : 'Designs'}</span>
             </button>
+            <button type="button" className="mix-add" onClick={() => setSheet('colors')} aria-label={`Colors: ${tint?.name ?? brand?.name ?? 'picked for you'}`}>
+              {tint || hexes.length ? <Dots hexes={tint?.hexes ?? hexes} /> : <Palette size={19} aria-hidden />}
+              <span className="mix-add-name">{tint?.name ?? 'Colors'}</span>
+            </button>
             <span className="flex-1" />
-            {!signedOut && <small>{uploading ? 'Adding your picture' : cost}</small>}
+            {!signedOut && <small>{uploading ? 'Adding' : <><span className="mix-add-name">About </span>{cost}</>}</small>}
             <button type="button" className="mix-start-go" disabled={!signedOut && !set} onMouseDown={(e) => e.preventDefault()} onClick={start}>
               {signedOut ? 'Sign in to start' : 'Mix it'}
               {!signedOut && <ArrowUp size={18} strokeWidth={2.4} aria-hidden />}
@@ -338,6 +350,16 @@ export function Start({
             {attached.length ? `Put ${attached.length === 1 ? 'it' : `all ${attached.length}`} in` : 'Done'}
           </button>
         </Sheet>
+      )}
+
+      {sheet === 'colors' && (
+        <Colors
+          tint={tint}
+          own={{ name: hexes.length ? brand!.name : 'Pick for me', hexes: hexes.length ? hexes : ['#1f6f8b', '#f2b233', '#e5484d'] }}
+          ideas={[said, offer(text)].filter((t): t is Tint => !!t)}
+          pick={setPicked}
+          onClose={() => setSheet(null)}
+        />
       )}
 
       {sheet === 'pieces' && (

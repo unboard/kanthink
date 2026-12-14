@@ -99,6 +99,7 @@
   color: var(--soft);
 }
 .mix-ask small {
+  white-space: nowrap;
   font-size: 13.5px;
   color: var(--soft);
 }
@@ -129,6 +130,35 @@
   border: 2px solid #fff;
   object-fit: cover;
   box-shadow: 0 1px 3px rgba(24, 32, 35, 0.3);
+}
+/* The colors this one will be in. */
+.mix-dots {
+  display: flex;
+}
+.mix-dots i {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid #fff;
+  box-shadow: 0 0 0 0.5px rgba(24, 32, 35, 0.18);
+  transition: background 0.5s;
+}
+.mix-dots i + i {
+  margin-left: -9px;
+}
+.mix-swatches {
+  display: grid;
+  grid-template-columns: repeat(6, 44px);
+  justify-content: space-between;
+  gap: 12px 0;
+}
+.mix .mix-swatches button {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+}
+.mix .mix-swatches button[aria-pressed='true'] {
+  box-shadow: 0 0 0 3px #fff, 0 0 0 5.5px var(--ink);
 }
 .mix-soon {
   display: flex;
@@ -237,6 +267,8 @@
 }
 
 .mix-start-go {
+  flex: none;
+  white-space: nowrap;
   height: 46px;
   padding: 0 14px 0 18px;
   display: inline-flex;

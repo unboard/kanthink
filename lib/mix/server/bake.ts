@@ -143,6 +143,8 @@ function readFill(r: RawEl, pieces: Piece[], plan: Plan, color: string): Fill | 
   return { pattern: key, ink: ink && ink !== color ? ink : plan.palette.find((c) => c.hex !== color)!.hex, ...size }
 }
 
+const SPILL = /['"]\s*,\s*['"](?:x|y|w|h|rot|kind|text|font|color|align|weight|track|lead|wrap)['"]\s*:/
+
 function readEl(r: RawEl, pieces: Piece[], plan: Plan): El | null {
   const color = readColor(r.color, plan) || readColor(r.tint, plan) || plan.palette[0].hex
   const box: Box = { x: num(r.x, -2000, 2000, 0), y: num(r.y, -2000, 2000, 0), w: num(r.w, 1, 4000, 100), h: num(r.h, 1, 4000, 100) }
@@ -159,8 +161,9 @@ function readEl(r: RawEl, pieces: Piece[], plan: Plan): El | null {
   }
   const inside = readFill(r, pieces, plan, color)
   if (r.kind === 'words') {
-    // A brace left over from a fact's token would print.
-    const text = str(r.text, 400).replace(/\\n/g, '\n').replace(/\{(?!(?:name|phone|web)\})|(?<!\{(?:name|phone|web))\}/g, '')
+    // Now and then the rest of the JSON is written into the words, and a brace left over from a
+    // fact's token would print.
+    const text = str((r.text ?? '').split(SPILL)[0], 400).replace(/\\n/g, '\n').replace(/\{(?!(?:name|phone|web)\})|(?<!\{(?:name|phone|web))\}/g, '')
     if (!text) return null
     return {
       ...base,

@@ -20,6 +20,7 @@ import { Start } from './Start'
 import { Cloud } from './Cloud'
 import { Dust } from './dust'
 import { mergeMixes } from '@/lib/mix/merge'
+import type { Tint } from '@/lib/mix/tint'
 import type { BrandKit, PrintBrand } from '@/lib/print/types'
 import { deleteMix, listMixes, onMerged, saveMix, sync } from './store'
 
@@ -145,7 +146,9 @@ function earlier(mixes: MixProject[]): { pieces: Piece[]; style: string; fonts: 
     return m.pieces.filter((p) => !p.tossed && !p.source && !p.svg && p.role !== 'logo').sort((a, b) => Number(used.has(b.id)) - Number(used.has(a.id)))
   })
   const pieces = each.flatMap((l, i) => l.slice(0, i ? 12 : 26)).filter((p) => !seen.has(p.url) && seen.add(p.url)).slice(0, 48)
-  return { pieces, style: last[0].plan!.style, fonts: last[0].plan!.fonts }
+  // One in borrowed colors isn't how the brand usually looks.
+  const usual = last.find((m) => !m.tint) ?? last[0]
+  return { pieces, style: usual.plan!.style, fonts: usual.plan!.fonts }
 }
 type Wait = Wave | 'plan' | 'add' | 'site' | 'lift' | 'logo' | 'like'
 const WAITING: Record<Exclude<Wait, Wave>, string> = { plan: '', add: 'yours', site: 'what’s on the website', lift: 'things from your pictures', logo: 'your logo', like: 'what your picture needs' }
@@ -555,7 +558,8 @@ export function MixStudio() {
     const data: Partial<BrandKit> = {
       website: p.facts.web || undefined,
       logo: logo ? { id: logo.id, url: logo.url, width: logo.w, height: logo.h } : null,
-      colors: p.plan.palette.map((c) => ({ hex: c.hex, name: c.name })),
+      // Pink for one campaign isn't the business's color.
+      colors: p.tint ? [] : p.plan.palette.map((c) => ({ hex: c.hex, name: c.name })),
       details: { business: p.facts.name, phone: p.facts.phone || undefined, website: p.facts.web || undefined },
       fonts: [p.plan.fonts.display, p.plan.fonts.text],
     }
@@ -569,12 +573,12 @@ export function MixStudio() {
     }
   }, [chooseBrand, update])
 
-  const begin = useCallback(async () => {
+  const begin = useCallback(async (tint: Tint | null = null) => {
     const typed = text.trim()
     const address = site.trim()
     if (!typed && !address && !attached.length && !brand) return
     const t = Date.now()
-    const p: MixProject = { id: shortId(), prompt: typed || address || 'From your pictures', pieces: [], boards: [], facts: { name: '', phone: '', web: '' }, cents: 0, createdAt: t, updatedAt: t }
+    const p: MixProject = { id: shortId(), prompt: typed || address || 'From your pictures', pieces: [], boards: [], facts: { name: '', phone: '', web: '' }, ...(tint ? { tint: tint.name } : {}), cents: 0, createdAt: t, updatedAt: t }
     const yours = attached
     show(p)
     saveMix(p)
@@ -608,7 +612,7 @@ export function MixStudio() {
           if (kit) chooseBrand(kit)
           update(p.id, (x) => ({ ...x, cents: x.cents + r.cents }))
           pics = [...yours, ...r.images.map((i) => ({ ...i, id: shortId() }))].slice(0, 6)
-          if (r.site.colors.length > 1) dust.current?.palette(r.site.colors)
+          if (!tint && r.site.colors.length > 1) dust.current?.palette(r.site.colors)
         } catch (e) {
           if (!typed && !yours.length) throw e
           say(`${errText(e)} Making it from the rest.`)
@@ -618,7 +622,7 @@ export function MixStudio() {
       }
       if (pics.length > yours.length) bring(pics)
       const before = kit ? earlier((await listMixes()).filter((m) => m.id !== p.id && isFor(m, kit!))) : undefined
-      const r = await call<{ plan: Plan; attached: Sorted[]; keep: string[] }>({ op: 'plan', prompt: typed, images: pics.map((a) => a.url), wanted, site: about, before })
+      const r = await call<{ plan: Plan; attached: Sorted[]; keep: string[] }>({ op: 'plan', prompt: typed, images: pics.map((a) => a.url), wanted, site: about, before, tint })
       setWanted([])
       used(yours)
       const mine = asPieces(pics, r.attached)
@@ -1677,9 +1681,9 @@ export function MixStudio() {
               signedOut={signedOut}
               signIn={() => signIn('google', { callbackUrl: '/mix' })}
               ready={ready}
-              go={(colors) => {
+              go={(colors, tint) => {
                 dust.current?.palette(colors)
-                submit()
+                void begin(tint)
               }}
               mixes={shelf}
               openMix={(o) => void listMixes().then((all) => {
@@ -1693,7 +1697,7 @@ export function MixStudio() {
                 setOthers((l) => l.filter((x) => x.id !== o.id))
               }}
               addToOther={(o) => void addToOther(o)}
-              cost={`About ${money((again ? 66 : 80) + 14 * firstBakes + (attached.length || brand?.data.assets.length ? 13 : 0))}`}
+              cost={money((again ? 66 : 80) + 14 * firstBakes + (attached.length || brand?.data.assets.length ? 13 : 0))}
             />
           )
         ) : (
