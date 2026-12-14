@@ -5,6 +5,7 @@
  *   npx tsx scripts/mix-selftest.ts site <address>            what a website gives, and what's lifted from its photos
  *   npx tsx scripts/mix-selftest.ts photos <file> …           a whole cloud from snapshots alone
  *   npx tsx scripts/mix-selftest.ts gather <file> …           add snapshots to the saved cloud
+ *   npx tsx scripts/mix-selftest.ts like <file> flyer-letter …   make pieces that work the way a photo does
  *   npx tsx scripts/mix-selftest.ts bake postcard-6x4 yard-sign …   bake from that cloud
  *
  * State is kept in MIX_OUT/project.json, so baking can be run again and again against
@@ -101,7 +102,7 @@ async function harvest(ctx: { userId: string; apiKey: string }, mode: string, ar
   save(p)
 }
 
-async function bakeAll(ctx: { userId: string; apiKey: string }, keys: string[]) {
+async function bakeAll(ctx: { userId: string; apiKey: string }, keys: string[], like?: { images: string[]; recipe: string }) {
   const { bake } = await import('../lib/mix/server/bake')
   const { formatOf } = await import('../lib/mix/formats')
   const { chromium } = await import('playwright')
@@ -127,13 +128,13 @@ async function bakeAll(ctx: { userId: string; apiKey: string }, keys: string[]) 
     keys.map(async (key, n) => {
       const format = formatOf(key)!
       const t0 = Date.now()
-      const first = await bake(ctx, { prompt: p.prompt, plan, facts: p.facts, pieces: p.pieces, format, others, move: n + Number(process.env.MIX_MOVE ?? 0) })
+      const first = await bake(ctx, { prompt: p.prompt, plan, facts: p.facts, pieces: p.pieces, format, like, others: like ? undefined : others, move: like ? undefined : n + Number(process.env.MIX_MOVE ?? 0) })
       const board = { id: key, format: key, idea: first.idea, sides: first.sides }
       const a = await render(board)
       const put = (tag: string, imgs: string[]) => imgs.forEach((u, i) => writeFileSync(resolve(OUT, `${key}-${i}-${tag}.jpg`), Buffer.from(u.split(',')[1], 'base64')))
       put('1', a.images)
       const t1 = Date.now()
-      const second = await bake(ctx, { prompt: p.prompt, plan, facts: p.facts, pieces: p.pieces, format, current: a.board.sides, seen: { images: a.images.map((u) => Buffer.from(u.split(',')[1], 'base64')), problems: a.problems } })
+      const second = await bake(ctx, { prompt: p.prompt, plan, facts: p.facts, pieces: p.pieces, format, like, current: a.board.sides, seen: { images: a.images.map((u) => Buffer.from(u.split(',')[1], 'base64')), problems: a.problems } })
       const b = await render({ ...board, idea: second.idea || board.idea, sides: second.sides })
       const done = b.board
       put('2', b.images)
@@ -155,6 +156,17 @@ async function main() {
   if (mode === 'cloud') return cloud(ctx, rest[0])
   if (mode === 'site' || mode === 'photos' || mode === 'gather') return harvest(ctx, mode, rest)
   if (!existsSync(FILE)) throw new Error('Run "cloud" first.')
+  if (mode === 'like') {
+    const { study } = await import('../lib/mix/server/harvest')
+    const { normalizeUpload, storeImage } = await import('../lib/print/server/images')
+    const url = (await storeImage(await normalizeUpload(readFileSync(rest[0]), { keepAlpha: false, maxEdge: 3000 }), ctx.userId, 'assets')).url
+    const p = load()
+    const r = await study(ctx, p.plan!, [url], process.env.MIX_WISH ?? '')
+    console.log(`study ${r.cents.toFixed(1)}¢\n  ${r.recipe}\n  ${r.pieces.map((x) => `${x.name} (${x.role})`).join(', ')}`)
+    p.pieces.push(...r.pieces)
+    save(p)
+    return bakeAll(ctx, rest.slice(1), { images: [url], recipe: r.recipe })
+  }
   return bakeAll(ctx, rest.length ? rest : ['postcard-6x4', 'yard-sign', 'social-square'])
 }
 

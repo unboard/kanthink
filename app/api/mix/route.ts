@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server'
 import { formatOf } from '@/lib/mix/formats'
 import { bake } from '@/lib/mix/server/bake'
 import { rememberBrand } from '@/lib/mix/server/brand'
-import { cleanLogo, lift, readSite } from '@/lib/mix/server/harvest'
+import { cleanLogo, lift, readSite, study } from '@/lib/mix/server/harvest'
 import { addPieces, makeCutouts, makeGraphics, makeScenes } from '@/lib/mix/server/ingredients'
 import { makePlan } from '@/lib/mix/server/plan'
 import type { Facts, Piece, Plan, Side, Site } from '@/lib/mix/types'
@@ -18,11 +18,12 @@ import { printUser } from '@/lib/print/server/store'
  *   logo     { url }                                          → { image }   a logo made sharp, off its white box
  *   plan     { prompt?, images?, wanted?, site? }             → { plan, attached }  needs one of the three
  *   lift     { plan, images, borrow? }                        → { pictures, pieces, style, colors }   take things out of photos
+ *   study    { plan, images, wish? }                          → { recipe, pieces }   how a picture works, and what this mix needs to make one like it
  *   cutouts  { plan, from: 0|16, refs? }                      → { pieces }   sixteen cutouts
  *   graphics { plan, from: 0|16 }                             → { pieces }   sixteen vector parts
  *   scenes   { plan, refs? }                                  → { pieces }   three full pictures
  *   add      { plan, request, like? }                         → { pieces }   one to four more
- *   bake     { prompt, plan, facts, pieces, format, move?, note?, current?, others?, seen? } → { idea, sides }
+ *   bake     { prompt, plan, facts, pieces, format, move?, note?, current?, others?, seen?, like? } → { idea, sides }
  *
  * The page runs the ingredient calls side by side, so pieces arrive in waves. Every
  * response carries `cents`. Projects live in the browser; images must be ours.
@@ -108,7 +109,13 @@ export async function POST(request: Request) {
       case 'lift': {
         const images = urls(body.images).slice(0, 4)
         if (!plan || !images.length) return bad()
-        result = await lift(ctx, plan, images, body.borrow === true)
+        result = await lift(ctx, plan, images, body.borrow === true, text(body.wish, 300))
+        break
+      }
+      case 'study': {
+        const images = urls(body.images).slice(0, 4)
+        if (!plan || !images.length) return bad()
+        result = await study(ctx, plan, images, text(body.wish, 300))
         break
       }
       case 'cutouts': {
@@ -145,6 +152,8 @@ export async function POST(request: Request) {
               return m ? [Buffer.from(m[1], 'base64')] : []
             })
           : []
+        const l = body.like as { images?: unknown; recipe?: unknown } | undefined
+        const like = urls(l?.images).slice(0, 4)
         result = await bake(ctx, {
           prompt: text(body.prompt, 4000),
           plan,
@@ -153,6 +162,7 @@ export async function POST(request: Request) {
           format,
           move: typeof body.move === 'number' ? Math.abs(Math.round(body.move)) : undefined,
           note: text(body.note, 1000) || undefined,
+          like: like.length ? { images: like, recipe: text(l?.recipe, 1600) } : undefined,
           current,
           others: Array.isArray(body.others) ? body.others.map((o) => text(o, 100)).filter(Boolean).slice(0, 12) : undefined,
           seen: current && images.length ? { images, problems: Array.isArray(s?.problems) ? s.problems.map((p) => text(p, 300)).filter(Boolean).slice(0, 20) : [] } : undefined,

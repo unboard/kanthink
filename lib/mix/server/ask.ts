@@ -1,5 +1,7 @@
 import { GoogleGenAI, ThinkingLevel, Type, type Schema } from '@google/genai'
 import type { LayerCtx } from '@/lib/print/server/layers'
+import sharp from 'sharp'
+import { fetchOwnImage } from '@/lib/print/server/images'
 import { Nb3Error } from '@/lib/print/server/nb3'
 
 /** The Mix's text calls: JSON back against a schema, with what it cost. */
@@ -44,6 +46,13 @@ export const O = (properties: Record<string, Schema>, required = Object.keys(pro
   required,
   propertyOrdering: Object.keys(properties),
 })
+
+/** Someone's pictures, numbered and small enough to send. */
+export async function pictureParts(urls: string[], raw?: Buffer[]): Promise<Part[]> {
+  const bufs = raw ?? (await Promise.all(urls.map(fetchOwnImage)))
+  const jpegs = await Promise.all(bufs.map((b) => sharp(b).rotate().resize({ width: 1200, height: 1200, fit: 'inside', withoutEnlargement: true }).flatten({ background: '#ffffff' }).jpeg({ quality: 86 }).toBuffer()))
+  return jpegs.flatMap((j, i): Part[] => [{ text: `Picture ${i + 1}:` }, { inlineData: { mimeType: 'image/jpeg', data: j.toString('base64') } }])
+}
 
 export const str = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '')
 

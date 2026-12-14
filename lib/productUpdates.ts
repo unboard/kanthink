@@ -35,6 +35,13 @@ export const PRODUCT_UPDATE_KIND_LABELS: Record<ProductUpdateKind, string> = {
 
 export const PRODUCT_UPDATES: ProductUpdate[] = [
   {
+    id: 'the-mix-make-one-like-this',
+    date: '2026-12-13',
+    kind: 'capability',
+    title: 'The Mix: snap something you like and get your own version',
+    body: 'Add a picture of a flyer, sign or menu to a mix and it makes new designs that work the same way, in your colors, type and words. You can still take just the ingredients, or use the picture as it is. The start screen is new too.',
+  },
+  {
     id: 'the-mix-one-row',
     date: '2026-12-12',
     kind: 'workflow',

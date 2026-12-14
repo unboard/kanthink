@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { signIn, useSession } from 'next-auth/react'
-import { ArrowUp, Camera, ChevronDown, Download, Globe, ImagePlus, Maximize2, Minimize2, PenLine, Plus, RefreshCw, Replace, Trash2, Undo2, X } from 'lucide-react'
+import { ArrowUp, Camera, ChevronDown, Download, ImagePlus, Maximize2, Minimize2, PenLine, Plus, RefreshCw, Replace, Trash2, Undo2, X } from 'lucide-react'
 import { api, shortId, uploadImage } from '@/components/print/api'
 import { buildPrintPdf } from '@/lib/print/pdf'
 import { loadFonts, look, mend, sideImage, sideVector, sized } from '@/lib/mix/browser'
@@ -12,6 +12,8 @@ import { FACT_BLANKS, type Board, type El, type Facts, type MixProject, type Pie
 import { restack } from '@/lib/mix/stack'
 import { zip } from '@/lib/mix/zip'
 import { BoardView, boxOf } from './BoardView'
+import { Snap } from './Snap'
+import { Start } from './Start'
 import { Cloud } from './Cloud'
 import { Dust } from './dust'
 import { mergeMixes } from '@/lib/mix/merge'
@@ -52,12 +54,6 @@ const OVER = 46
 const UNDER = 84
 const LABEL = 34
 
-const EXAMPLES = [
-  'A postcard for my pressure washing business. Spring special, 15% off driveways and decks.',
-  'Grand opening for Hearth & Crumb, a neighborhood bakery. Free cinnamon roll with every coffee, Saturday 7am to noon.',
-  'Summer swim lessons at the city pool, ages 4 to 10. Cheerful, for parents.',
-]
-
 const money = (cents: number) => (cents < 100 ? `${Math.round(cents)}¢` : `$${(cents / 100).toFixed(2)}`)
 const errText = (e: unknown) => (e instanceof Error ? e.message : 'Something went wrong. Try again.')
 const call = <T,>(json: unknown) => api<T & { cents: number }>('/api/mix', { method: 'POST', json })
@@ -85,6 +81,25 @@ function loudest(plan: Plan): string {
   return [...plan.palette].sort((a, b) => score(b.hex) - score(a.hex))[0]?.hex ?? '#d8432a'
 }
 
+/** A cutout or a logo, rather than a photo or a screenshot, which can be a PNG as well. */
+async function seeThrough(f: File): Promise<boolean> {
+  if (/svg/.test(f.type)) return true
+  if (!/png|webp/.test(f.type)) return false
+  try {
+    const bmp = await createImageBitmap(f)
+    const c = document.createElement('canvas')
+    c.width = c.height = 48
+    const g = c.getContext('2d', { willReadFrequently: true })!
+    g.drawImage(bmp, 0, 0, 48, 48)
+    const px = g.getImageData(0, 0, 48, 48).data
+    let clear = 0
+    for (let i = 3; i < px.length; i += 4) if (px[i] < 200) clear++
+    return clear > 48 * 48 * 0.03
+  } catch {
+    return false
+  }
+}
+
 type Attach = { id: string; url: string; w: number; h: number; alpha: boolean; logo?: boolean }
 const LAST_BRAND = 'mix-brand'
 
@@ -105,8 +120,8 @@ function fromBrand(b: PrintBrand): { site: Site; images: Attach[] } {
     images: [...(d.logo ? [pic(d.logo, true)] : []), ...d.assets.slice(0, 4).map((a) => pic(a))],
   }
 }
-type Wait = Wave | 'plan' | 'add' | 'site' | 'lift' | 'logo'
-const WAITING: Record<Exclude<Wait, Wave>, string> = { plan: '', add: 'yours', site: 'what’s on the website', lift: 'things from your pictures', logo: 'your logo' }
+type Wait = Wave | 'plan' | 'add' | 'site' | 'lift' | 'logo' | 'like'
+const WAITING: Record<Exclude<Wait, Wave>, string> = { plan: '', add: 'yours', site: 'what’s on the website', lift: 'things from your pictures', logo: 'your logo', like: 'what your picture needs' }
 type Sorted = { name: string; role: Role | 'inspiration' | 'junk' }
 /** A whole message that is just a web address. */
 const ADDRESS = /^(https?:\/\/)?([a-z0-9-]+\.)+[a-z]{2,}(\/\S*)?$/i
@@ -143,7 +158,6 @@ export function MixStudio() {
   const [snaps, setSnaps] = useState<Attach[]>([])
   const [uploading, setUploading] = useState(false)
   const [wanted, setWanted] = useState<string[]>([])
-  const [choosing, setChoosing] = useState(false)
   const [menu, setMenu] = useState<'mixes' | 'board' | 'sizes' | 'facts' | null>(null)
   const [undo, setUndo] = useState<Board[][]>([])
   const [notice, setNotice] = useState<string | null>(null)
@@ -405,7 +419,7 @@ export function MixStudio() {
   }, [])
 
   const bakeBoard = useCallback(
-    async (id: string, opts: { format: string; board?: string; note?: string; move?: number; unlike?: Board }) => {
+    async (id: string, opts: { format: string; board?: string; note?: string; move?: number; unlike?: Board; like?: { images: string[]; recipe: string } }) => {
       const p0 = live.current
       if (!p0?.plan || p0.id !== id) return
       const boardId = opts.board ?? shortId()
@@ -416,7 +430,7 @@ export function MixStudio() {
           const at = opts.unlike ? p.boards.findIndex((b) => b.id === opts.unlike!.id) + 1 || p.boards.length : p.boards.length
           return { ...p, boards: [...p.boards.slice(0, at), { id: boardId, format: opts.format, idea: '', sides: [] }, ...p.boards.slice(at)] }
         })
-      else setUndo((u) => [...u.slice(-19), p0.boards])
+      else if (!opts.like) setUndo((u) => [...u.slice(-19), p0.boards])
       const tell = (label: string | null) =>
         setBusy((b) => {
           const n = { ...b }
@@ -427,15 +441,15 @@ export function MixStudio() {
       tell(opts.note ? 'Changing it' : 'Choosing ingredients')
       const common = () => {
         const p = live.current!
-        return { op: 'bake', prompt: p.prompt, plan: p.plan, facts: p.facts, pieces: p.pieces.map((x) => ({ ...x, svg: undefined })), format: opts.format }
+        return { op: 'bake', prompt: p.prompt, plan: p.plan, facts: p.facts, pieces: p.pieces.map((x) => ({ ...x, svg: undefined })), format: opts.format, like: opts.like }
       }
       try {
         const r = await call<{ idea: string; sides: Side[] }>({
           ...common(),
           note: opts.note,
-          move: opts.move ?? moves.current++,
-          current: (opts.unlike ?? before)?.sides,
-          others: p0.boards.filter((b) => b.id !== boardId && b.idea).map((b) => b.idea),
+          move: opts.like ? undefined : opts.move ?? moves.current++,
+          current: opts.like ? undefined : (opts.unlike ?? before)?.sides,
+          others: opts.like ? undefined : p0.boards.filter((b) => b.id !== boardId && b.idea).map((b) => b.idea),
         })
         await slideUp(id)
         const made = await mend(live.current!, { id: boardId, format: opts.format, idea: r.idea, sides: r.sides })
@@ -466,10 +480,10 @@ export function MixStudio() {
   )
 
   const liftFrom = useCallback(
-    async (id: string, plan: Plan, images: string[], borrow = false) => {
+    async (id: string, plan: Plan, images: string[], borrow = false, wish = '') => {
       working('lift', true)
       try {
-        const r = await call<{ pictures: Sorted[]; pieces: Piece[]; style: string; colors: Plan['palette'] }>({ op: 'lift', plan, images: images.slice(0, 4), borrow })
+        const r = await call<{ pictures: Sorted[]; pieces: Piece[]; style: string; colors: Plan['palette'] }>({ op: 'lift', plan, images: images.slice(0, 4), borrow, wish })
         addTo(id, r.pieces, r.cents)
         return r
       } catch (e) {
@@ -503,7 +517,6 @@ export function MixStudio() {
     if (yours.length) setTimeout(() => bring(yours), 700)
     setAttached([])
     setSite('')
-    setChoosing(false)
     working(address ? 'site' : 'plan', true)
     try {
       let about: Site | undefined
@@ -580,16 +593,16 @@ export function MixStudio() {
   // -------------------------------------------------------------------------
 
   /** Take what's good out of pictures, and let the mix pick up a little of them. */
-  const gather = async (id: string, pics: Attach[]) => {
+  const gather = async (id: string, pics: Attach[], wish = '') => {
     // The pictures go in first. Close the tab and they're still there, to be finished later.
     const mine: Piece[] = pics.map((a) => ({ id: shortId(), name: 'Your picture', role: 'photo', url: a.url, w: a.w, h: a.h, opaque: true, source: true, todo: Date.now() }))
     addTo(id, mine, 0)
-    await finish(id, mine)
+    await finish(id, mine, wish)
   }
-  const finish = async (id: string, mine: Piece[]) => {
+  const finish = async (id: string, mine: Piece[], wish = '') => {
     const p = live.current
     if (!p?.plan || p.id !== id || !mine.length) return
-    const r = await liftFrom(id, p.plan, mine.map((a) => a.url), true)
+    const r = await liftFrom(id, p.plan, mine.map((a) => a.url), true, wish)
     if (!r) return
     update(id, (x) => ({
       ...x,
@@ -658,11 +671,54 @@ export function MixStudio() {
     }
   }
 
-  const addSnaps = (how: 'mix' | 'new' | 'asis') => {
+  /**
+   * New canvases that work the way a picture does. What gives it its character is worked out
+   * and redrawn in this mix's look first, so there's something to build it with. The picture
+   * itself never goes in the cloud.
+   */
+  const makeLike = async (formats: string[], wish: string) => {
+    const id = mix!.id
+    const pics = snaps
+    const beside = board?.id
+    setSnaps([])
+    setPick(null)
+    const spots = formats.map((format) => ({ format, id: shortId() }))
+    update(id, (p) => {
+      const at = beside ? p.boards.findIndex((b) => b.id === beside) + 1 || p.boards.length : p.boards.length
+      return { ...p, boards: [...p.boards.slice(0, at), ...spots.map((s) => ({ ...s, idea: '', sides: [] })), ...p.boards.slice(at)] }
+    })
+    coming.current = spots[0].id
+    const tell = (label: string | null) =>
+      setBusy((b) => {
+        const n = { ...b }
+        for (const s of spots) {
+          if (label) n[s.id] = label
+          else delete n[s.id]
+        }
+        return n
+      })
+    tell('Studying your picture')
+    working('like', true)
+    try {
+      const images = pics.map((a) => a.url)
+      const r = await call<{ recipe: string; pieces: Piece[] }>({ op: 'study', plan: live.current!.plan, images, wish })
+      addTo(id, r.pieces, r.cents)
+      tell(null)
+      spots.forEach((s) => void bakeBoard(id, { format: s.format, board: s.id, like: { images, recipe: r.recipe } }))
+    } catch (e) {
+      tell(null)
+      update(id, (p) => ({ ...p, boards: p.boards.filter((b) => b.sides.length || !spots.some((s) => s.id === b.id)) }))
+      if (live.current?.id === id) setSnaps(pics)
+      say(errText(e))
+    } finally {
+      working('like', false)
+    }
+  }
+
+  const addSnaps = (how: 'new' | 'asis') => {
     const pics = snaps
     setSnaps([])
     if (how === 'asis') addTo(mix!.id, asPieces(pics, []), 0)
-    else if (how === 'mix') void gather(mix!.id, pics)
     else {
       show(null)
       setAttached(pics)
@@ -817,10 +873,11 @@ export function MixStudio() {
   const files = async (list: FileList | File[] | null) => {
     const pics = [...(list ?? [])].filter((f) => f.type.startsWith('image/')).slice(0, 6)
     if (!pics.length) return
-    setUploading(true)
+    // A cutout or a logo is an ingredient and goes straight in. Anything else is asked about.
+    if (!live.current || !(await Promise.all(pics.map(seeThrough))).every(Boolean)) setUploading(true)
     for (const f of pics) {
       try {
-        const alpha = /png|svg|webp/.test(f.type)
+        const alpha = await seeThrough(f)
         const up = await uploadImage(f, alpha ? 'logo' : 'asset')
         const one = { id: shortId(), url: up.url, w: up.width, h: up.height, alpha }
         if (live.current && !alpha) setSnaps((s) => [...s, one].slice(-4))
@@ -1433,18 +1490,6 @@ export function MixStudio() {
     e.target.value = ''
   }
   const tray = [...attached.filter((a) => !finds.some((f) => f.id === a.id)), ...finds]
-  const pictureButtons = (
-    <>
-      <label className="mix-btn mix-camera cursor-pointer" style={{ padding: '0 8px' }}>
-        <Camera size={17} aria-hidden style={{ color: 'var(--soft)' }} /> Take a picture
-        <input type="file" accept="image/*" capture="environment" className="sr-only" onChange={pictures} />
-      </label>
-      <label className="mix-btn cursor-pointer" style={{ padding: '0 8px' }}>
-        <ImagePlus size={17} aria-hidden style={{ color: 'var(--soft)' }} /> {finds.length || attached.length ? 'Add pictures' : 'Add pictures you like'}
-        <input type="file" accept="image/*" multiple className="sr-only" onChange={pictures} />
-      </label>
-    </>
-  )
   const fileButton = (
     <>
     <label className="mix-btn is-icon mix-camera cursor-pointer" title="Take a picture of something you like">
@@ -1474,7 +1519,8 @@ export function MixStudio() {
     >
       <div className="flex flex-col h-full" style={theme}>
         {/* Top */}
-        <header className="relative z-30 flex items-center gap-1 px-3 h-[54px] shrink-0">
+        <div className={`mix-velvet${!mix && ready ? ' is-on' : ''}`} aria-hidden />
+        <header className={`mix-head${!mix && ready ? ' is-dark' : ''} relative z-30 flex items-center gap-1 px-3 h-[54px] shrink-0`}>
           <button type="button" className="mix-btn" onClick={() => setMenu(menu === 'mixes' ? null : 'mixes')} aria-expanded={menu === 'mixes'}>
             <span className="truncate max-w-[46vw]">{plan?.title ?? 'The Mix'}</span>
             <ChevronDown size={15} aria-hidden />
@@ -1542,182 +1588,35 @@ export function MixStudio() {
         </header>
 
         {!mix ? (
-          /* Start */
-          <main className="flex-1 min-h-0 overflow-auto grid place-items-center px-5 pb-[12vh]">
-            <div className="w-full max-w-[620px]">
-              <h1 className="text-[clamp(28px,5.4vw,44px)] leading-[1.06] font-semibold tracking-[-0.025em] text-balance">Say what you’re promoting. Get everything to promote it with.</h1>
-              <div className="mix-panel mt-7 p-3">
-                <textarea
-                  value={text}
-                  onChange={(e) => setText(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey && !signedOut) {
-                      e.preventDefault()
-                      submit()
-                    }
-                  }}
-                  rows={3}
-                  autoFocus
-                  aria-label="What are you promoting?"
-                  placeholder="A postcard for my pressure washing business…"
-                  className="w-full resize-none text-[17px] leading-snug px-2 pt-1.5"
-                />
-                {brand ? (
-                  <div className="flex items-center gap-2 px-2 pb-1.5 text-[15px]">
-                    {brand.data.logo ? (
-                      /* eslint-disable-next-line @next/next/no-img-element */
-                      <img src={sized(brand.data.logo.url, 160)} alt="" className="h-8 max-w-[110px] object-contain rounded" style={{ background: 'var(--table)' }} />
-                    ) : (
-                      <span className="flex -space-x-1.5" aria-hidden>
-                        {brand.data.colors.slice(0, 4).map((c) => (
-                          <span key={c.hex} className="h-5 w-5 rounded-full border-2 border-white" style={{ background: c.hex }} />
-                        ))}
-                      </span>
-                    )}
-                    <span className="font-medium truncate">{brand.name}</span>
-                    <span className="flex-1" />
-                    <button type="button" className="mix-btn is-icon" onClick={() => chooseBrand(null)} aria-label={`Not for ${brand.name}`} title={`Not for ${brand.name}`}>
-                      <X size={16} style={{ color: 'var(--soft)' }} />
-                    </button>
-                  </div>
-                ) : (
-                  <>
-                    <label className="flex items-center gap-2 px-2 pb-1.5 text-[15px]" style={{ color: 'var(--soft)' }}>
-                      <Globe size={16} aria-hidden className="shrink-0" />
-                      <input
-                        value={site}
-                        onChange={(e) => setSite(e.target.value.slice(0, 300))}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' && !signedOut && !uploading && ready) submit()
-                        }}
-                        type="text"
-                        inputMode="url"
-                        autoCapitalize="none"
-                        autoCorrect="off"
-                        spellCheck={false}
-                        aria-label="Website to pull from, optional"
-                        placeholder="Website to pull from, if there is one"
-                        className="flex-1 min-w-0 h-8 bg-transparent"
-                        style={{ color: 'var(--ink)' }}
-                      />
-                    </label>
-                    {brands.length > 0 && !site && (
-                      <div className="flex flex-wrap items-center gap-x-1 px-2 pb-1 text-[13.5px]" style={{ color: 'var(--soft)' }}>
-                        Or it’s for
-                        {brands.slice(0, 4).map((b) => (
-                          <button key={b.id} type="button" className="mix-btn" style={{ height: 32, padding: '0 8px' }} onClick={() => chooseBrand(b)}>
-                            {b.name}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </>
-                )}
-                <div className="flex items-center gap-1 px-0.5 pb-2">{pictureButtons}</div>
-                {tray.length > 0 && (
-                  <div className="px-2 pb-3">
-                    <div className="flex gap-2.5 flex-wrap">
-                      {tray.slice(0, 18).map((a) => {
-                        const on = attached.some((x) => x.id === a.id)
-                        return (
-                          <div key={a.id} className="relative">
-                            <button
-                              type="button"
-                              aria-pressed={on}
-                              aria-label={on ? 'Using this picture' : 'Use this picture'}
-                              onClick={() => setAttached((l) => (on ? l.filter((x) => x.id !== a.id) : [...l, a].slice(-6)))}
-                              className="block rounded-xl overflow-hidden"
-                              style={{ boxShadow: on ? '0 0 0 3px var(--ink)' : undefined, opacity: on ? 1 : 0.55 }}
-                            >
-                              {/* eslint-disable-next-line @next/next/no-img-element */}
-                              <img src={sized(a.url, 200)} alt="" className={`h-16 w-16 ${a.alpha ? 'object-contain' : 'object-cover'}`} style={{ background: 'var(--table)' }} />
-                            </button>
-                            <button
-                              type="button"
-                              aria-label="Delete this picture"
-                              title="Delete"
-                              onClick={() => {
-                                setAttached((l) => l.filter((x) => x.id !== a.id))
-                                used([a])
-                              }}
-                              className="absolute -right-2 -top-2 h-6 w-6 grid place-items-center rounded-full"
-                              style={{ background: 'var(--sheet)', boxShadow: '0 1px 4px rgba(24,32,35,.35)' }}
-                            >
-                              <X size={13} />
-                            </button>
-                          </div>
-                        )
-                      })}
-                    </div>
-                    {attached.length === 0 && <p className="text-[13px] pt-2" style={{ color: 'var(--soft)' }}>Pictures you’ve collected. Tap the ones to use.</p>}
-                  </div>
-                )}
-                {choosing && (
-                  <div className="flex flex-wrap gap-1.5 px-2 pb-3 pt-1">
-                    {FORMATS.map((f) => {
-                      const on = wanted.includes(f.key)
-                      return (
-                        <button
-                          key={f.key}
-                          type="button"
-                          aria-pressed={on}
-                          onClick={() => setWanted((w) => (on ? w.filter((k) => k !== f.key) : [...w, f.key]))}
-                          className="h-8 px-3 rounded-full text-[13px]"
-                          style={on ? { background: 'var(--ink)', color: '#fff' } : { background: 'var(--table)' }}
-                        >
-                          {f.name}
-                        </button>
-                      )
-                    })}
-                  </div>
-                )}
-                <div className="flex items-center gap-1">
-                  <button type="button" className="mix-btn" style={{ color: 'var(--soft)' }} onClick={() => setChoosing((c) => !c)} aria-expanded={choosing}>
-                    {wanted.length ? `${wanted.length} to make` : 'Choose what to make'}
-                  </button>
-                  <span className="flex-1" />
-                  {uploading && <span className="text-[13px] px-2" style={{ color: 'var(--soft)' }}>Adding…</span>}
-                  {signedOut ? (
-                    <button type="button" className="mix-btn is-main" onClick={() => signIn('google', { callbackUrl: '/mix' })}>
-                      Sign in to start
-                    </button>
-                  ) : (
-                    <button type="button" className="mix-btn is-main" disabled={!(text.trim() || site.trim() || attached.length || brand) || uploading || !ready} onClick={submit}>
-                      Make the mix
-                    </button>
-                  )}
-                </div>
-              </div>
-              {attached.length > 0 && !text.trim() && !site.trim() && others.some((o) => o.plan) && (
-                <div className="mt-4 px-1">
-                  <p className="text-[14px] mb-1.5">Or add {attached.length > 1 ? 'these' : 'this'} to one you’ve started, about 25¢:</p>
-                  <div className="flex flex-wrap gap-1.5">
-                    {others.filter((o) => o.plan).slice(0, 6).map((o) => (
-                      <button key={o.id} type="button" disabled={uploading} className="mix-btn mix-panel" onClick={() => void addToOther(o)}>
-                        {o.plan!.title}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-              <p className="text-[13px] mt-3 px-1" style={{ color: 'var(--soft)' }}>
-                {firstBakes
-                  ? `About $${(0.9 + 0.14 * firstBakes + (attached.length || site.trim() || brand ? 0.13 : 0)).toFixed(2)} for around 65 ingredients and your first ${firstBakes} pieces. More pieces are about 14¢ each.`
-                  : 'About $1.05 for around 65 ingredients in the look of your pictures. Pieces you make from them are about 14¢ each.'}
-              </p>
-              {!text && !site && !attached.length && !brand && (
-                <ul className="mt-7 grid gap-1">
-                  {EXAMPLES.map((e) => (
-                    <li key={e}>
-                      <button type="button" className="text-left text-[14.5px] leading-snug py-1.5 px-1 rounded hover:underline underline-offset-4" onClick={() => setText(e)}>
-                        {e}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          </main>
+          ready && (
+            <Start
+              text={text}
+              setText={setText}
+              site={site}
+              setSite={setSite}
+              brand={brand}
+              brands={brands}
+              chooseBrand={chooseBrand}
+              tray={tray}
+              attached={attached}
+              setAttached={setAttached}
+              forget={(a) => {
+                setAttached((l) => l.filter((x) => x.id !== a.id))
+                used([a as Attach])
+              }}
+              uploading={uploading}
+              pictures={pictures}
+              wanted={wanted}
+              setWanted={setWanted}
+              signedOut={signedOut}
+              signIn={() => signIn('google', { callbackUrl: '/mix' })}
+              ready={ready}
+              go={submit}
+              others={others}
+              addToOther={(o) => void addToOther(o)}
+              cost={`About ${money(firstBakes ? 90 + 14 * firstBakes + (attached.length || site.trim() || brand ? 13 : 0) : 105)}`}
+            />
+          )
         ) : (
           <>
             {/* The cloud */}
@@ -1920,37 +1819,32 @@ export function MixStudio() {
                 </div>
               )}
 
+              {(snaps.length > 0 || uploading) && (
+                <div data-keep>
+                  <Snap
+                    pics={snaps}
+                    uploading={uploading}
+                    first={board?.format ?? 'flyer-letter'}
+                    busy={!plan || waves.has('plan') || waves.has('cutouts') || waves.has('lift')}
+                    onLike={(formats, like) => void makeLike(formats, like)}
+                    onTake={(like) => {
+                      const pics = snaps
+                      setSnaps([])
+                      void gather(mix.id, pics, like)
+                    }}
+                    onAsIs={() => addSnaps('asis')}
+                    onNew={() => addSnaps('new')}
+                    onClose={() => setSnaps([])}
+                  />
+                </div>
+              )}
+
               {/* The one input */}
               <div data-keep className="absolute inset-x-0 bottom-0 z-10 px-3 pointer-events-none" style={{ paddingBottom: 'max(14px, env(safe-area-inset-bottom))' }}>
-                {(snaps.length > 0 || uploading) && (
-                  <div className="mix-panel pointer-events-auto mx-auto mb-2 w-fit max-w-full p-2.5 flex items-center gap-3 flex-wrap justify-center" role="group" aria-label="Your pictures">
-                    {snaps.map((a) => (
-                      /* eslint-disable-next-line @next/next/no-img-element */
-                      <img key={a.id} src={sized(a.url, 200)} alt="" className="h-16 w-16 object-cover rounded-lg" />
-                    ))}
-                    {uploading ? (
-                      <span className="text-[14px] px-2" style={{ color: 'var(--soft)' }}>Adding…</span>
-                    ) : (
-                      <div className="flex flex-wrap justify-center gap-1">
-                        <button type="button" className="mix-btn is-main" disabled={!plan || waves.has('lift')} title="Cuts out what’s good and picks up the style, about 25¢" onClick={() => addSnaps('mix')}>
-                          Add to this mix
-                        </button>
-                        <button type="button" className="mix-btn" onClick={() => addSnaps('new')}>
-                          Start a new mix
-                        </button>
-                        <button type="button" className="mix-btn" onClick={() => addSnaps('asis')}>
-                          Just the picture
-                        </button>
-                        <button type="button" className="mix-btn is-icon" aria-label="Never mind" title="Never mind" onClick={() => setSnaps([])}>
-                          <X size={17} />
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                )}
                 <div data-bar className="mix-panel pointer-events-auto mx-auto max-w-[660px] flex items-end gap-1 p-1.5">
                   {board && boardFormat ? (
                     <>
+                      {!chosen && fileButton}
                       <button type="button" className="mix-btn is-icon" onClick={() => setPick(chosen ? { board: board.id, el: null } : null)} title="Done" aria-label="Done">
                         <X size={18} />
                       </button>
