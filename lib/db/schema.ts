@@ -2416,6 +2416,13 @@ export const mixes = sqliteTable('mixes', {
   primaryKey({ columns: [table.userId, table.id] }),
 ])
 
+// What a business's public website came to, read once and kept for everyone. Only what the site itself publishes.
+export const siteReads = sqliteTable('site_reads', {
+  key: text('key').primaryKey(),                      // reader version, then the address
+  data: text('data').notNull(),                       // JSON { site, images }
+  readAt: integer('read_at').notNull(),               // epoch seconds
+})
+
 // Pictures someone took of things they liked, waiting to be used in a mix.
 export const mixFinds = sqliteTable('mix_finds', {
   id: text('id').primaryKey(),

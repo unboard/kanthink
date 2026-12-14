@@ -1,13 +1,17 @@
 import { GoogleGenAI } from '@google/genai'
+import { eq } from 'drizzle-orm'
 import sharp from 'sharp'
+import { db } from '@/lib/db'
+import { siteReads } from '@/lib/db/schema'
 import { isBlockedUrl } from '@/lib/web/tools'
-import { crawlSite, loadRemoteImage, normalizeSiteUrl } from '@/lib/print/server/crawl'
-import { fetchOwnImage, normalizeUpload, storeImage } from '@/lib/print/server/images'
+import { crawlSite, normalizeSiteUrl } from '@/lib/print/server/crawl'
+import { fetchOwnImage, storeImage } from '@/lib/print/server/images'
 import { Nb3Error, imagePart, nb3 } from '@/lib/print/server/nb3'
 import { safeHex } from '../render'
 import type { Plan, Piece, Role, Site } from '../types'
 import { A, B, E, FAST, N, O, PICTURE_ROLES, S, ask, pictureParts, str, type Ctx, type Part } from './ask'
 import { keep, makeCutouts, makeGraphics } from './ingredients'
+import { isHollow, sift, unbox } from './sift'
 
 /**
  * Ingredients gathered rather than invented: off a website, or out of photos someone
@@ -162,11 +166,44 @@ export async function sharpenLogo(ctx: Ctx, small: Buffer): Promise<{ png: Buffe
   return { png: check.same ? out : small, cents: r.cents + check.cents }
 }
 
-/** A website's words, facts, colors, logo and best pictures. A model is only called to rescue a tiny logo or a page that won't load. */
-export async function readSite(ctx: Ctx, url: string): Promise<{ site: Site; images: Found[]; cents: number }> {
+const DAY = 86_400
+/** Raise it when the reading gets better, and every site is read afresh. */
+const READER = 1
+type Read = { site: Site; images: Found[] }
+
+/**
+ * A website's words, facts, colors, logo and the few pictures worth printing. Reading it is
+ * free; one look by the small model sorts what was found (well under half a cent). What
+ * it came to is kept for everyone, so a site read this month costs nothing at all.
+ */
+export async function readSite(ctx: Ctx, url: string): Promise<Read & { cents: number }> {
+  const address = normalizeSiteUrl(url)
+  const u = address && new URL(address)
+  const key = u ? `${READER}:${u.hostname.replace(/^www\./, '')}${u.pathname.replace(/\/$/, '')}${u.search}`.slice(0, 400) : ''
+  const now = Math.floor(Date.now() / 1000)
+  if (key) {
+    const [had] = await db.select().from(siteReads).where(eq(siteReads.key, key)).limit(1).catch(() => [])
+    if (had) {
+      const read = JSON.parse(had.data) as Read
+      // One that came up short is worth another try sooner.
+      if (now - had.readAt < (read.images.some((i) => i.logo) ? 30 : 1) * DAY) return { ...read, cents: 0 }
+    }
+  }
+  const { cents, ...read } = await readFresh(ctx, url, address)
+  if (key) {
+    const data = JSON.stringify(read)
+    await db
+      .insert(siteReads)
+      .values({ key, data, readAt: now })
+      .onConflictDoUpdate({ target: siteReads.key, set: { data, readAt: now } })
+      .catch((e) => console.error('[mix] site read', e))
+  }
+  return { ...read, cents }
+}
+
+async function readFresh(ctx: Ctx, url: string, address: string | null): Promise<Read & { cents: number }> {
   let found: Awaited<ReturnType<typeof crawlSite>> | null = null
   let cents = 0
-  const address = normalizeSiteUrl(url)
   try {
     found = await crawlSite(url, true)
   } catch (e) {
@@ -187,49 +224,14 @@ export async function readSite(ctx: Ctx, url: string): Promise<{ site: Site; ima
     }
   }
   if (!found) throw new Nb3Error('Couldn’t read that website. Check the address, or leave it out.', 400)
-  const site0 = found
-  const bring = async (src: string, logo: boolean): Promise<(Found & { key: string }) | null> => {
-    try {
-      // WordPress links shrunken copies (name-768x512.jpg); the original usually sits beside them.
-      const whole = src.replace(/-\d{2,4}x\d{2,4}(\.(?:jpe?g|png|webp))(?=$|\?)/i, '$1')
-      const raw = await (whole === src ? loadRemoteImage(src) : loadRemoteImage(whole).catch(() => loadRemoteImage(src)))
-      const { width = 0, height = 0 } = await sharp(raw, { failOn: 'none' }).metadata()
-      const vector = src.startsWith('data:image/svg') || /\.svg(\?|$)/i.test(src)
-      if (!vector && (logo ? Math.max(width, height) < 48 : Math.min(width, height) < 380)) return null
-      let png = await normalizeUpload(raw, { keepAlpha: true, maxEdge: logo ? 1600 : 2400 })
-      // Too small to print, or sitting on a box of its own color.
-      if (logo && !vector && (Math.max(width, height) < 500 || (await sharp(png).stats()).isOpaque)) {
-        const sharper = await sharpenLogo(ctx, png).catch(() => null)
-        if (sharper) {
-          png = sharper.png
-          cents += sharper.cents
-        }
-      }
-      const { isOpaque } = await sharp(png).stats()
-      const flat = isOpaque && !logo ? await sharp(png).jpeg({ quality: 92 }).toBuffer() : png
-      // The same picture often appears at several addresses; its thumbnail tells.
-      const key = [...(await sharp(png).flatten({ background: '#fff' }).greyscale().resize(6, 6, { fit: 'fill' }).raw().toBuffer())].map((v) => v >> 5).join('')
-      const s = await storeImage(flat, ctx.userId, 'assets')
-      return { url: s.url, w: s.width, h: s.height, alpha: !isOpaque, key, ...(logo ? { logo } : {}) }
-    } catch {
-      return null
-    }
+  const sorted = await sift(ctx, found)
+  cents += sorted.cents
+  const put = async (png: Buffer, logo: boolean): Promise<Found | null> => {
+    const { isOpaque } = await sharp(png).stats()
+    const s = await storeImage(isOpaque && !logo ? await sharp(png).jpeg({ quality: 92 }).toBuffer() : png, ctx.userId, 'assets').catch(() => null)
+    return s && { url: s.url, w: s.width, h: s.height, alpha: !isOpaque, ...(logo ? { logo } : {}) }
   }
-  const [logos, photos] = await Promise.all([
-    (async () => {
-      for (const l of site0.logos.slice(0, 4)) {
-        const got = await bring(l, true)
-        if (got) return [got]
-      }
-      return []
-    })(),
-    Promise.all(site0.images.slice(0, 14).map((i) => bring(i, false))),
-  ])
-  const seen = new Set<string>()
-  const images = [...logos, ...photos]
-    .filter((f): f is Found & { key: string } => !!f && !seen.has(f.key) && !!seen.add(f.key))
-    .slice(0, 6)
-    .map(({ url, w, h, alpha, logo }) => ({ url, w, h, alpha, ...(logo ? { logo } : {}) }))
+  const images = (await Promise.all([...(sorted.logo ? [put(sorted.logo.png, true)] : []), ...sorted.pictures.map((p) => put(p, false))])).filter((f): f is Found => !!f)
   const site: Site = {
     name: str(found.name, 60),
     phone: str(found.phone, 30),
@@ -237,7 +239,7 @@ export async function readSite(ctx: Ctx, url: string): Promise<{ site: Site; ima
     web: (/(^|\.)(etsy|facebook|instagram|yelp|linktr)\./i.test(new URL(found.url).hostname) ? found.url.replace(/^https?:\/\//, '') : new URL(found.url).hostname).replace(/^www\./, '').replace(/\/$/, '').slice(0, 60),
     about: str(found.description, 300),
     text: str(found.text, 4000),
-    colors: found.colors.map((c) => safeHex(c, '')).filter(Boolean).slice(0, 5),
+    colors: sorted.colors.map((c) => safeHex(c, '')).filter(Boolean).slice(0, 5),
     fonts: (found.fonts ?? []).map((f) => str(f, 40)).slice(0, 3),
   }
   if (!images.length && site.text.length < 80 && !site.about) throw new Nb3Error('That website didn’t have anything to read. Say what you’re promoting and add a few pictures instead.', 400)
@@ -250,6 +252,15 @@ export async function cleanLogo(ctx: Ctx, url: string): Promise<{ image: Found; 
   const { width = 0, height = 0 } = await sharp(raw).metadata()
   const { isOpaque } = await sharp(raw).stats()
   if (!isOpaque && Math.max(width, height) >= 500) return { image: { url, w: width, h: height, alpha: true, logo: true }, cents: 0 }
+  // Big enough already: only its box has to go, and that's free.
+  if (Math.max(width, height) >= 500) {
+    const { hollow, cents } = await isHollow(ctx, raw).catch(() => ({ hollow: false, cents: 0 }))
+    const png = await sharp(await unbox(await sharp(raw).png().toBuffer(), hollow)).trim({ threshold: 4 }).png().toBuffer()
+    if (!(await sharp(png).stats()).isOpaque) {
+      const s = await storeImage(png, ctx.userId, 'assets')
+      return { image: { url: s.url, w: s.width, h: s.height, alpha: true, logo: true }, cents }
+    }
+  }
   const r = await sharpenLogo(ctx, raw)
   const s = await storeImage(r.png, ctx.userId, 'assets')
   return { image: { url: s.url, w: s.width, h: s.height, alpha: !(await sharp(r.png).stats()).isOpaque, logo: true }, cents: r.cents }

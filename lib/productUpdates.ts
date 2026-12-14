@@ -35,6 +35,13 @@ export const PRODUCT_UPDATE_KIND_LABELS: Record<ProductUpdateKind, string> = {
 
 export const PRODUCT_UPDATES: ProductUpdate[] = [
   {
+    id: 'the-mix-reads-websites-better',
+    date: '2026-12-14',
+    kind: 'fix',
+    title: 'The Mix reads your website with a better eye',
+    body: 'Give The Mix a website and it finds the logo and brand colors far more often, and keeps only photos worth printing. If a site came up empty before, try it again.',
+  },
+  {
     id: 'the-mix-make-one-like-this',
     date: '2026-12-13',
     kind: 'capability',
