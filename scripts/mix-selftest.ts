@@ -2,6 +2,7 @@
  * End-to-end check of The Mix (/mix) against the real models.
  *
  *   npx tsx scripts/mix-selftest.ts cloud "<prompt>"          plan, then every ingredient
+ *   npx tsx scripts/mix-selftest.ts again <project.json> "<prompt>"   the same business's next mix
  *   npx tsx scripts/mix-selftest.ts site <address>            what a website gives, and what's lifted from its photos
  *   npx tsx scripts/mix-selftest.ts photos <file> …           a whole cloud from snapshots alone
  *   npx tsx scripts/mix-selftest.ts gather <file> …           add snapshots to the saved cloud
@@ -31,14 +32,18 @@ type Project = import('../lib/mix/types').MixProject
 const load = (): Project => JSON.parse(readFileSync(FILE, 'utf8'))
 const save = (p: Project) => writeFileSync(FILE, JSON.stringify(p, null, 1))
 
-async function cloud(ctx: { userId: string; apiKey: string }, prompt: string) {
+async function cloud(ctx: { userId: string; apiKey: string }, prompt: string, was?: Project) {
   const { makePlan } = await import('../lib/mix/server/plan')
-  const { makeCutouts, makeGraphics, makeScenes } = await import('../lib/mix/server/ingredients')
+  const { makeCutouts, makeScenes, makeSurfaces, sheetOf } = await import('../lib/mix/server/ingredients')
   const t0 = Date.now()
   const secs = () => `${((Date.now() - t0) / 1000).toFixed(0)}s`
-  const { plan, cents } = await makePlan(ctx, prompt, [], [])
-  console.log(`plan ${secs()} ${cents.toFixed(1)}¢\n  ${plan.style}\n  ${plan.palette.map((c) => `${c.hex} ${c.name}`).join(', ')}\n  ${plan.fonts.display} ${plan.fonts.displayWeight} + ${plan.fonts.text}\n  ${plan.words.join(' | ')}\n  ${plan.formats.map((f) => `${f.key} (${f.why})`).join(', ')}`)
-  const p: Project = { id: 'selftest', prompt, plan, pieces: [], boards: [], facts: plan.facts, cents, createdAt: Date.now(), updatedAt: Date.now() }
+  const before = was && { pieces: was.pieces, style: was.plan!.style, fonts: was.plan!.fonts }
+  const site = was && { name: was.facts.name, phone: was.facts.phone, web: was.facts.web, about: was.prompt, text: '', colors: was.plan!.palette.map((c) => c.hex), fonts: [was.plan!.fonts.display, was.plan!.fonts.text] }
+  const { plan, keep, cents } = await makePlan(ctx, prompt, [], [], site, before)
+  const kept = was?.pieces.filter((x) => keep.includes(x.id)) ?? []
+  if (was) console.log(`kept ${kept.length}: ${kept.map((x) => x.name).join(', ')}`)
+  console.log(`plan ${secs()} ${cents.toFixed(1)}¢\n  ${plan.style}\n  ${plan.hows?.map((h) => `[${h.name}] ${h.how}`).join('\n  ')}\n  ${plan.palette.map((c) => `${c.hex} ${c.name}`).join(', ')}\n  ${plan.fonts.display} ${plan.fonts.displayWeight} + ${plan.fonts.text}\n  ${plan.words.join(' | ')}\n  ${plan.formats.map((f) => `${f.key} (${f.why})`).join(', ')}`)
+  const p: Project = { id: 'selftest', prompt, plan, pieces: kept, boards: [], facts: was?.facts ?? plan.facts, cents, createdAt: Date.now(), updatedAt: Date.now() }
   save(p)
   const run = async (name: string, fn: () => Promise<{ pieces: Project['pieces']; cents: number }>) => {
     try {
@@ -52,10 +57,8 @@ async function cloud(ctx: { userId: string; apiKey: string }, prompt: string) {
     }
   }
   await Promise.all([
-    run('cutouts A', () => makeCutouts(ctx, plan, plan.objects.slice(0, 16))),
-    run('cutouts B', () => makeCutouts(ctx, plan, plan.objects.slice(16, 32))),
-    run('graphics A', () => makeGraphics(ctx, plan, plan.graphics.slice(0, 16))),
-    run('graphics B', () => makeGraphics(ctx, plan, plan.graphics.slice(16, 32))),
+    ...[0, 1, 2].filter((n) => n < plan.hows!.length).map((n) => run(plan.hows?.[n]?.name ?? `sheet ${n}`, () => makeCutouts(ctx, plan, sheetOf(plan, n)))),
+    run('surfaces', () => makeSurfaces(ctx, plan)),
     run('scenes', () => makeScenes(ctx, plan)),
   ])
   console.log(`\n${p.pieces.length} ingredients, ${p.cents.toFixed(0)}¢, ${secs()}`)
@@ -154,6 +157,7 @@ async function main() {
   if (!apiKey) throw new Error('OWNER_GOOGLE_API_KEY is not set')
   const ctx = { userId: 'mix-selftest', apiKey }
   if (mode === 'cloud') return cloud(ctx, rest[0])
+  if (mode === 'again') return cloud(ctx, rest[1], JSON.parse(readFileSync(rest[0], 'utf8')))
   if (mode === 'site' || mode === 'photos' || mode === 'gather') return harvest(ctx, mode, rest)
   if (!existsSync(FILE)) throw new Error('Run "cloud" first.')
   if (mode === 'like') {

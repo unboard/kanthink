@@ -35,6 +35,13 @@ export const PRODUCT_UPDATE_KIND_LABELS: Record<ProductUpdateKind, string> = {
 
 export const PRODUCT_UPDATES: ProductUpdate[] = [
   {
+    id: 'the-mix-businesses-and-fills',
+    date: '2026-12-14',
+    kind: 'capability',
+    title: 'The Mix: a home for each business, and far more to make',
+    body: 'Pick a business and start its next mix: the best ingredients carry over and get dressed for Christmas, a sale or an event. Ingredients now come made in several ways, any shape or words can be filled with a pattern or picture, and there are 46 more print products, from menus and tickets to banners and labels.',
+  },
+  {
     id: 'the-mix-reads-websites-better',
     date: '2026-12-14',
     kind: 'fix',

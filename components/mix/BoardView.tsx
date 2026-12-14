@@ -154,12 +154,15 @@ export const BoardView = memo(function BoardView({ board, format, plan, pieces, 
     const hand = root?.querySelector<HTMLElement>('.mix-hand')
     const frame = root?.querySelector<HTMLElement>('.mix-sel')
     const ink = boxOf(item, plan, facts)
+    const free = mode === 'size' && item.t === 'shape'
     let latest: El | null = null
     let queued = 0
     moved.current = false
     const draw = () => {
       queued = 0
       if (!latest || !hand || !frame) return
+      // A shape is drawn for its size, so it's redrawn as it grows. Only it: the rest is untouched.
+      if (free) return setLive({ side, el: latest })
       const k = latest.w / item.w
       const [cx, cy] = [item.x + item.w / 2, item.y + item.h / 2]
       const [dx, dy] = [latest.x + latest.w / 2 - cx, latest.y + latest.h / 2 - cy]
@@ -183,7 +186,15 @@ export const BoardView = memo(function BoardView({ board, format, plan, pieces, 
         if (hand && mode === 'move') hand.style.willChange = 'transform'
       }
       if (mode === 'move') latest = { ...item, x: item.x + dx, y: item.y + dy }
-      else {
+      else if (free) {
+        // Wide and tall on their own, the far corner staying where it is however it's turned.
+        const a = ((item.rot ?? 0) * Math.PI) / 180
+        const [c, s] = [Math.cos(a), Math.sin(a)]
+        const w = Math.max(4, item.w + dx * c + dy * s)
+        const h = Math.max(4, item.h - dx * s + dy * c)
+        const [gw, gh] = [(w - item.w) / 2, (h - item.h) / 2]
+        latest = { ...item, w, h, x: item.x + item.w / 2 + gw * c - gh * s - w / 2, y: item.y + item.h / 2 + gw * s + gh * c - h / 2 }
+      } else {
         const k = Math.max(0.1, 1 + (dx / item.w + dy / item.h) / 2)
         latest = { ...item, w: item.w * k, h: item.h * k }
       }
@@ -268,7 +279,7 @@ export const BoardView = memo(function BoardView({ board, format, plan, pieces, 
             }}
           >
             {board.sides.length > 0 && <SideArt side={raw} held={chosen?.id ?? null} live={live?.side === i ? live.el : undefined} format={format} plan={plan} pieces={pieces} facts={facts} uid={`${board.id}${i}`} px={900} />}
-            {i === 1 && board.sides.length > 0 && format.key.startsWith('postcard') && (
+            {i === 1 && board.sides.length > 0 && /^(postcard|eddm)/.test(format.key) && (
               <div className="mix-mail" style={{ left: '53%', top: '8%', width: '44%', height: '84%' }}>
                 Address and postage
               </div>

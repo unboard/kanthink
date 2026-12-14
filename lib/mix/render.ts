@@ -1,6 +1,7 @@
 import { shapePath } from '../print/spec'
 import type { Format } from './formats'
-import { fillFacts, type Facts, type Piece, type Plan, type Side } from './types'
+import { patternOf, shapeOf } from './shapes'
+import { fillFacts, type Box, type Facts, type Fill, type Piece, type Plan, type ShapeEl, type Side } from './types'
 
 /**
  * A board as SVG, built as a string so the page, the PNG, the PDF and the SVG download
@@ -97,12 +98,93 @@ export interface RenderOpts {
   layer?: 'over' | 'loose'
 }
 
+/** The outline of a shape, where it sits. */
+export function shapeMarkup(el: Pick<ShapeEl, 'shape' | 'points' | 'radius'> & Box, attrs: string): string {
+  const { x, y, w, h } = el
+  const lib = shapeOf(el.shape)
+  if (lib) return `<path ${attrs} fill-rule="evenodd" d="${shift(lib.draw(w, h), x, y)}"/>`
+  if (el.shape === 'ellipse') return `<ellipse ${attrs} cx="${n(x + w / 2)}" cy="${n(y + h / 2)}" rx="${n(w / 2)}" ry="${n(h / 2)}"/>`
+  if (el.shape === 'poly' && el.points?.length) return `<polygon ${attrs} points="${el.points.map(([px, py]) => `${n(x + (px / 100) * w)},${n(y + (py / 100) * h)}`).join(' ')}"/>`
+  return `<rect ${attrs} x="${n(x)}" y="${n(y)}" width="${n(w)}" height="${n(h)}" rx="${n(Math.min(el.radius ?? 0, w / 2, h / 2))}"/>`
+}
+
+/** A path moved, so it needs no transform of its own and a fill inside it stays put. */
+function shift(d: string, dx: number, dy: number): string {
+  return d.replace(/([MLHVCSQTAZhvacslqtmz])([^MLHVCSQTAZhvacslqtmz]*)/g, (_, c: string, rest: string) => {
+    if (c === 'Z' || c === 'z' || c === c.toLowerCase()) return c + rest
+    const v = (rest.match(/-?\d*\.?\d+/g) ?? []).map(Number)
+    if (c === 'H') return c + v.map((x) => n(x + dx)).join(' ')
+    if (c === 'V') return c + v.map((y) => n(y + dy)).join(' ')
+    if (c === 'A') return c + v.map((a, i) => (i % 7 === 5 ? n(a + dx) : i % 7 === 6 ? n(a + dy) : String(a))).join(' ')
+    return c + v.map((a, i) => n(a + (i % 2 ? dy : dx))).join(' ')
+  })
+}
+
+const tintFilter = (id: string, color: string) =>
+  `<filter id="${id}" x="0" y="0" width="1" height="1" color-interpolation-filters="sRGB"><feFlood flood-color="${color}"/><feComposite in2="SourceAlpha" operator="in"/></filter>`
+
+/** How big one repeat is when nobody said. */
+const repeatOf = (inside: Fill, some: Piece[]) => Math.max(4, Math.min(1200, inside.size ?? (inside.pattern ? 44 : some.some((p) => p.role === 'texture') ? 300 : 120)))
+
+/**
+ * What goes inside a shape, as an SVG pattern pinned to the shape's corner. Surfaces are
+ * repeated mirrored, so any picture of one has no seam; cutouts are strewn the way printed
+ * fabric is, alternate columns dropped by half. Null when there's nothing to fill with.
+ */
+export function fillPattern(id: string, inside: Fill, box: Box, under: string, byId: Map<string, Piece>, href: (p: Piece) => string): string | null {
+  const ink = safeHex(inside.ink, '#111111')
+  const open = (w: number, h: number, k = 1) => `<pattern id="${id}" patternUnits="userSpaceOnUse" x="0" y="0" width="${n(w)}" height="${n(h)}" patternTransform="translate(${n(box.x)} ${n(box.y)})${k === 1 ? '' : ` scale(${k.toFixed(3)})`}">`
+  const lib = patternOf(inside.pattern)
+  if (lib) return `${open(lib.w, lib.h, repeatOf(inside, []))}<rect width="${lib.w}" height="${lib.h}" fill="${under}"/>${lib.draw(ink)}</pattern>`
+  const some = (inside.pieces ?? []).flatMap((p) => byId.get(p) ?? []).slice(0, 4)
+  if (!some.length) return null
+  const size = repeatOf(inside, some)
+  const first = some[0]
+  const img = (p: Piece, x: number, y: number, w: number, h: number, fit: string, more = '') => `<image href="${href(p)}" x="${n(x)}" y="${n(y)}" width="${n(w)}" height="${n(h)}" preserveAspectRatio="${fit}"${more}/>`
+  if (first.role === 'texture') {
+    const [w, h] = [size, (size * first.h) / first.w]
+    // A hair of overlap, or the joins show as pale lines.
+    const one = img(first, -0.3, -0.3, w + 0.6, h + 0.6, 'none')
+    return `${open(w * 2, h * 2)}${one}<g transform="translate(${n(w * 2)} 0) scale(-1 1)">${one}</g><g transform="translate(0 ${n(h * 2)}) scale(1 -1)">${one}</g><g transform="translate(${n(w * 2)} ${n(h * 2)}) scale(-1 -1)">${one}</g></pattern>`
+  }
+  if (first.opaque) return `${open(box.w, box.h)}${img(first, 0, 0, box.w, box.h, 'xMidYMid slice')}</pattern>`
+  const T = size * 2
+  const art = size * 0.8
+  let body = `<rect width="${n(T)}" height="${n(T)}" fill="${under}"/>`
+  const tint = inside.ink ? ` filter="url(#${id}t)"` : ''
+  for (let i = 0; i < 4; i++) {
+    const p = some[[0, 1, 2, 3][i] % some.length]
+    const col = i % 2
+    const cx = (col + 0.5) * size
+    const cy = (Math.floor(i / 2) + (col ? 0.75 : 0.25)) * size
+    const turn = [-14, 18, 9, -22][i]
+    for (const dy of cy + art / 2 > T ? [0, -T] : cy - art / 2 < 0 ? [0, T] : [0]) body += `<g transform="rotate(${turn} ${n(cx)} ${n(cy + dy)})">${img(p, cx - art / 2, cy + dy - art / 2, art, art, 'xMidYMid meet', tint)}</g>`
+  }
+  return `${inside.ink ? tintFilter(`${id}t`, ink) : ''}${open(T, T)}${body}</pattern>`
+}
+
 export function sideSvg(side: Side, format: Format, plan: Pick<Plan, 'fonts' | 'palette'>, pieces: Piece[], facts: Facts, measure: Measure, opts: RenderOpts): string {
   const { W, H } = format
   const byId = new Map(pieces.map((p) => [p.id, p]))
   const defs: string[] = []
   const body: string[] = []
   const ink = plan.palette[0]?.hex ?? '#111111'
+  const href = (p: Piece) => esc(opts.src ? opts.src(p) : p.url)
+  const shadowId = `${opts.uid}shadow`
+  const shade = () => {
+    if (!defs.some((d) => d.includes(`"${shadowId}"`)))
+      defs.push(`<filter id="${shadowId}" x="-.2" y="-.2" width="1.4" height="1.4" color-interpolation-filters="sRGB"><feDropShadow dx="0" dy="5" stdDeviation="7" flood-color="#10151a" flood-opacity=".34"/></filter>`)
+    return ` filter="url(#${shadowId})"`
+  }
+  /** The paint for something: its own color, or what's inside it. */
+  const paint = (el: { id: string; inside?: Fill }, box: Box, color: string) => {
+    if (!el.inside) return color
+    const id = `${opts.uid}f${el.id.replace(/\W/g, '')}`
+    const p = fillPattern(id, el.inside, box, color, byId, href)
+    if (!p) return color
+    defs.push(p)
+    return `url(#${id})`
+  }
   for (const el of side.els) {
     const cx = el.x + el.w / 2
     const cy = el.y + el.h / 2
@@ -111,32 +193,28 @@ export function sideSvg(side: Side, format: Format, plan: Pick<Plan, 'fonts' | '
     if (el.t === 'piece') {
       const p = byId.get(el.piece)
       if (!p) continue
-      const href = esc(opts.src ? opts.src(p) : p.url)
       const flip = el.flip ? ` translate(${n(2 * cx)} 0) scale(-1 1)` : ''
       let filter = ''
       const tint = el.tint && !p.opaque ? safeHex(el.tint, '') : ''
       if (tint) {
         const id = `${opts.uid}t${tint.slice(1)}`
         if (!defs.some((d) => d.includes(`"${id}"`)))
-          defs.push(`<filter id="${id}" x="0" y="0" width="1" height="1" color-interpolation-filters="sRGB"><feFlood flood-color="${tint}"/><feComposite in2="SourceAlpha" operator="in"/></filter>`)
+          defs.push(tintFilter(id, tint))
         filter = ` filter="url(#${id})"`
       }
       body.push(
-        `<g ${attrs}${turn || flip ? ` transform="${turn}${flip}"` : ''}><image href="${href}" x="${n(el.x)}" y="${n(el.y)}" width="${n(el.w)}" height="${n(el.h)}" preserveAspectRatio="${el.cover ? 'xMidYMid slice' : 'xMidYMid meet'}"${filter}/></g>`,
+        `<g ${attrs}${turn || flip ? ` transform="${turn}${flip}"` : ''}${el.shadow ? shade() : ''}><image href="${href(p)}" x="${n(el.x)}" y="${n(el.y)}" width="${n(el.w)}" height="${n(el.h)}" preserveAspectRatio="${el.cover ? 'xMidYMid slice' : 'xMidYMid meet'}"${filter}/></g>`,
       )
     } else if (el.t === 'shape') {
       const fill = safeHex(el.fill, ink)
-      const t = turn ? ` transform="${turn}"` : ''
-      if (el.shape === 'ellipse') body.push(`<ellipse ${attrs}${t} cx="${n(cx)}" cy="${n(cy)}" rx="${n(el.w / 2)}" ry="${n(el.h / 2)}" fill="${fill}"/>`)
-      else if (el.shape === 'poly' && el.points?.length)
-        body.push(`<polygon ${attrs}${t} points="${el.points.map(([px, py]) => `${n(el.x + (px / 100) * el.w)},${n(el.y + (py / 100) * el.h)}`).join(' ')}" fill="${fill}"/>`)
-      else body.push(`<rect ${attrs}${t} x="${n(el.x)}" y="${n(el.y)}" width="${n(el.w)}" height="${n(el.h)}" rx="${n(Math.min(el.radius ?? 0, el.w / 2, el.h / 2))}" fill="${fill}"/>`)
+      const inner = el.line ? `fill="none" stroke="${paint(el, el, fill)}" stroke-width="${n(el.line)}" stroke-linejoin="round"` : `fill="${paint(el, el, fill)}"`
+      body.push(shapeMarkup(el, `${attrs}${turn ? ` transform="${turn}"` : ''}${el.shadow ? shade() : ''} ${inner}`))
     } else {
       const f = fitWords(el, plan, facts, measure)
       const family = el.font === 'display' ? plan.fonts.display : plan.fonts.text
       const weight = el.weight ?? (el.font === 'display' ? plan.fonts.displayWeight : 500)
       body.push(
-        `<g ${attrs}${turn ? ` transform="${turn}"` : ''}><rect x="${n(f.ink.x)}" y="${n(f.ink.y)}" width="${n(f.ink.w)}" height="${n(f.ink.h)}" fill="transparent"/><text font-family="'${esc(family)}', sans-serif" font-weight="${weight}" font-size="${n(f.size)}"${el.track ? ` letter-spacing="${n(el.track * f.size)}"` : ''} fill="${safeHex(el.color, ink)}">${f.lines
+        `<g ${attrs}${turn ? ` transform="${turn}"` : ''}><rect x="${n(f.ink.x)}" y="${n(f.ink.y)}" width="${n(f.ink.w)}" height="${n(f.ink.h)}" fill="transparent"/><text font-family="'${esc(family)}', sans-serif" font-weight="${weight}" font-size="${n(f.size)}"${el.track ? ` letter-spacing="${n(el.track * f.size)}"` : ''} fill="${paint(el, f.ink, safeHex(el.color, ink))}">${f.lines
           .map((l) => `<tspan x="${n(l.x)}" y="${n(l.y)}">${esc(l.text)}</tspan>`)
           .join('')}</text></g>`,
       )

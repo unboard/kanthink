@@ -1,6 +1,6 @@
 import { formatOf, type Format } from './formats'
 import { checkSide, fitWords, sideSvg, type Measure } from './render'
-import type { Board, Facts, Piece, Plan } from './types'
+import { piecesIn, type Board, type Facts, type Piece, type Plan } from './types'
 
 /** Fonts, measuring and turning boards into files: the parts that need a browser. */
 
@@ -88,7 +88,7 @@ export const sized = (url: string, px: number) => url.replace('/image/upload/', 
 
 const imageCache = new Map<string, Promise<string>>()
 async function embeddedPieces(board: Board, pieces: Piece[], px: number | null, vector: boolean): Promise<Map<string, string>> {
-  const used = new Set(board.sides.flatMap((s) => s.els.flatMap((e) => (e.t === 'piece' ? [e.piece] : []))))
+  const used = piecesIn(board)
   const out = new Map<string, string>()
   await Promise.all(
     pieces
@@ -202,7 +202,7 @@ export async function mend(job: Job, board: Board): Promise<Board> {
         const best = plan.palette.map((c) => ({ hex: c.hex, lost: lost(c.hex), gap: Math.abs(lightOf(c.hex) - behind[behind.length >> 1]) })).sort((a, b) => a.lost - b.lost || b.gap - a.gap)[0]
         if (best && best.lost < now - 0.15) recolor.set(e.id, best.hex)
       }
-      return recolor.size ? { ...side, els: side.els.map((e) => (e.t === 'words' && recolor.has(e.id) ? { ...e, color: recolor.get(e.id)! } : e)) } : side
+      return recolor.size ? { ...side, els: side.els.map((e) => (e.t === 'words' && recolor.has(e.id) ? { ...e, color: recolor.get(e.id)!, inside: undefined } : e)) } : side
     }),
   )
   return { ...board, sides }

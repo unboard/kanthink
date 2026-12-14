@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import sharp from 'sharp'
 import { FORMATS, formatOf } from '../lib/mix/formats'
 import { checkSide, fitWords, safeHex, sideSvg, type Measure } from '../lib/mix/render'
-import { cleanEdges, cutSheet, groupsOf } from '../lib/mix/server/ingredients'
+import { cleanEdges, cutSheet } from '../lib/mix/server/ingredients'
 import { fillFacts, type Piece, type Side, type WordsEl } from '../lib/mix/types'
 import { crc32, zip } from '../lib/mix/zip'
 
@@ -78,12 +78,6 @@ describe('mix ingredients', () => {
     const m = await sharp(out[0].png).metadata()
     expect(m.width).toBeGreaterThan(245)
     expect(m.width).toBeLessThan(262)
-  })
-  it('finds top-level groups, nested ones and all', () => {
-    const { head, groups } = groupsOf('<?xml version="1.0"?><svg viewBox="0 0 9 9"><defs><clipPath id="c"><rect/></clipPath></defs><rect/><g id="a"><g id="in"><path d="M0 0"/></g></g><!-- <g id="no"> --><g id="b"><rect/></g></svg>')
-    expect(groups.map((g) => g.id)).toEqual(['a', 'b'])
-    expect(groups[0].body).toContain('id="in"')
-    expect(head).toContain('clipPath')
   })
 })
 

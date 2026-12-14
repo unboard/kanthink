@@ -10,7 +10,8 @@ import { Nb3Error, imagePart, nb3 } from '@/lib/print/server/nb3'
 import { safeHex } from '../render'
 import type { Plan, Piece, Role, Site } from '../types'
 import { A, B, E, FAST, N, O, PICTURE_ROLES, S, ask, pictureParts, str, type Ctx, type Part } from './ask'
-import { keep, makeCutouts, makeGraphics } from './ingredients'
+import { keep, makeCutouts } from './ingredients'
+import { drawer } from './bake'
 import { isHollow, sift, unbox } from './sift'
 
 /**
@@ -266,12 +267,17 @@ export async function cleanLogo(ctx: Ctx, url: string): Promise<{ image: Found; 
   return { image: { url: s.url, w: s.width, h: s.height, alpha: !(await sharp(r.png).stats()).isOpaque, logo: true }, cents: r.cents }
 }
 
-type Thing = { name: string; describe: string; role: Role }
+type Thing = { name: string; describe: string; role: Role; how?: number }
+/** The ways this mix makes things, for whoever's asking for a few more. */
+const ways = (plan: Plan) =>
+  plan.hows?.length ? `how: which of this campaign's ways of making suits each best, by number: ${plan.hows.map((h, i) => `${i + 1} ${h.name}`).join(', ')}.` : 'how: 0.'
+const madeLike = (plan: Plan, how: number) => (plan.hows?.[Math.round(how) - 1] ? { how: Math.round(how) - 1 } : {})
+
 interface Reading {
   pictures: { name: string; role: string }[]
   real: (Thing & { picture: number })[]
   surfaces: { picture: number; name: string; box: number[] }[]
-  drawn: Thing[]
+  drawn: (Thing & { how: number })[]
   borrow: string
   colors: { hex: string; name: string }[]
 }
@@ -307,7 +313,7 @@ surfaces: up to 3 areas that are one even surface or pattern seen nearly flat on
 ${
   borrow
     ? `
-drawn: 4 new pieces for this collection, drawn in ITS look, that carry over what's special here: a motif, a shape, a pattern, a gesture. Not copies. Describe each in one line, only the thing itself: whole, no words.
+drawn: 4 new pieces for this collection, drawn in ITS look, that carry over what's special here: a motif, a shape, a pattern, a gesture. Not copies. Describe each in one line, only the thing itself: whole, no words. ${ways(plan)}
 
 borrow: one short sentence the collection's art direction should gain from these pictures (a kind of line, a way shapes repeat, a light), phrased so it fits beside the look above.
 
@@ -321,7 +327,7 @@ drawn: empty. borrow: empty. colors: empty.`
       pictures: A(O({ name: S('What it shows, 1–3 words.'), role: E('logo', 'photo', 'object', 'inspiration', 'junk') })),
       real: A(O({ picture: N(), name: S('1–3 words.'), describe: S(), role: E('hero', 'object') })),
       surfaces: A(O({ picture: N(), name: S('1–3 words.'), box: A(N()) })),
-      drawn: A(O({ name: S('1–3 words.'), describe: S(), role: E('hero', 'object') })),
+      drawn: A(O({ name: S('1–3 words.'), describe: S(), role: E('hero', 'object'), how: N() })),
       borrow: S(),
       colors: A(O({ hex: S('#rrggbb'), name: S() })),
     }),
@@ -331,7 +337,7 @@ drawn: empty. borrow: empty. colors: empty.`
 
   const thing = (t: Thing): Thing => ({ name: str(t.name, 40), describe: str(t.describe, 240), role: t.role === 'hero' ? 'hero' : 'object' })
   const real = (r.real ?? []).slice(0, 9).map((t) => ({ ...thing(t), describe: `${urls.length > 1 ? `From picture ${t.picture}: ` : ''}${str(t.describe, 240)}` }))
-  const drawn = borrow ? (r.drawn ?? []).slice(0, 4).map(thing) : []
+  const drawn = borrow ? (r.drawn ?? []).slice(0, 4).map((t) => ({ ...thing(t), ...madeLike(plan, t.how) })) : []
 
   const runs = await Promise.allSettled([
     real.length ? makeCutouts(ctx, plan, real, urls, true) : { pieces: [], cents: 0 },
@@ -360,7 +366,7 @@ drawn: empty. borrow: empty. colors: empty.`
  * drawn in the cloud's own look. Structure is taken; words, artwork and brands are left.
  */
 export async function study(ctx: Ctx, plan: Plan, urls: string[], wish: string): Promise<{ recipe: string; pieces: Piece[]; cents: number }> {
-  const { value: r, cents } = await ask<{ recipe: string; drawn: Thing[]; flat: Thing[] }>(
+  const { value: r, cents } = await ask<{ recipe: string; drawn: (Thing & { how: number })[] }>(
     ctx,
     FAST,
     [
@@ -374,26 +380,21 @@ Its colors: ${plan.palette.map((c) => `${c.name} ${c.hex}`).join(', ')}.
 recipe: at most 130 words telling a designer how to build one that works this way. Say where the big masses sit and how much of the sheet each takes, what dominates, how the type behaves (size, stacking, angle, how it's broken, whether it's boxed or bleeds off), how pictures are cropped, what repeats and how densely, where it's empty, and the one device that makes it memorable. Give proportions. Don't mention its words, names, colors or typefaces.${urls.length > 1 ? ' One recipe, from what they share.' : ''}
 
 drawn: 2 to 4 pictures of things this recipe needs, as separate cutouts in THEIR look and about THEIR subject: the stand-ins for what's pictured here, in the same poses, angles or crops. Describe each in one line, only the thing itself: whole, no words. Never the other company's product, mascot or artwork.
-
-flat: 2 to 4 flat graphic parts the recipe leans on (a border, a repeat pattern, a burst, a ribbon, a panel shape), redrawn for this campaign. role texture for a pattern tile, accent for the rest. No words.`,
+${ways(plan)}
+Plain shapes, borders, bursts and repeat patterns aren't drawn: the designer has these, so name in the recipe the ones it leans on. ${drawer()}`,
       },
     ],
     O({
       recipe: S(),
-      drawn: A(O({ name: S('1–3 words.'), describe: S(), role: E('hero', 'object') })),
-      flat: A(O({ name: S('1–3 words.'), describe: S(), role: E('texture', 'accent') })),
+      drawn: A(O({ name: S('1–3 words.'), describe: S(), role: E('hero', 'object'), how: N() })),
     }),
     0.7,
     'low',
   )
-  const thing = (t: Thing): Thing => ({ name: str(t.name, 40), describe: str(t.describe, 240), role: t.role })
-  const drawn = (r.drawn ?? []).slice(0, 4).map(thing)
-  const flat = (r.flat ?? []).slice(0, 4).map(thing)
-  // Either batch can fail: there's a whole cloud to build with besides.
-  const runs = await Promise.allSettled([drawn.length ? makeCutouts(ctx, plan, drawn) : { pieces: [], cents: 0 }, flat.length ? makeGraphics(ctx, plan, flat) : { pieces: [], cents: 0 }])
-  for (const x of runs) if (x.status === 'rejected') console.error('[mix] study', x.reason)
-  const ok = runs.flatMap((x) => (x.status === 'fulfilled' ? [x.value] : []))
-  return { recipe: str(r.recipe, 1500), pieces: ok.flatMap((o) => o.pieces), cents: cents + ok.reduce((n, o) => n + o.cents, 0) }
+  const drawn = (r.drawn ?? []).slice(0, 4).map((t): Thing => ({ name: str(t.name, 40), describe: str(t.describe, 240), role: t.role, ...madeLike(plan, t.how) }))
+  // It can fail: there's a whole cloud to build with besides.
+  const made = drawn.length ? await makeCutouts(ctx, plan, drawn).catch((e) => (console.error('[mix] study', e), null)) : null
+  return { recipe: str(r.recipe, 1500), pieces: made?.pieces ?? [], cents: cents + (made?.cents ?? 0) }
 }
 
 /** A patch of the photo itself, when it's big enough to hold up. */

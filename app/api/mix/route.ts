@@ -3,8 +3,8 @@ import { formatOf } from '@/lib/mix/formats'
 import { bake } from '@/lib/mix/server/bake'
 import { rememberBrand } from '@/lib/mix/server/brand'
 import { cleanLogo, lift, readSite, study } from '@/lib/mix/server/harvest'
-import { addPieces, makeCutouts, makeGraphics, makeScenes } from '@/lib/mix/server/ingredients'
-import { makePlan } from '@/lib/mix/server/plan'
+import { addPieces, makeCutouts, makeScenes, makeSurfaces, sheetOf } from '@/lib/mix/server/ingredients'
+import { makePlan, type Before } from '@/lib/mix/server/plan'
 import type { Facts, Piece, Plan, Side, Site } from '@/lib/mix/types'
 import { isOwnImageUrl } from '@/lib/print/server/images'
 import { printProviderKeys, recordPrintUsage } from '@/lib/print/server/meter'
@@ -16,11 +16,11 @@ import { printUser } from '@/lib/print/server/store'
  *
  *   site     { url }                                          → { site, images, brand }   read a website, and remember it as a brand kit
  *   logo     { url }                                          → { image }   a logo made sharp, off its white box
- *   plan     { prompt?, images?, wanted?, site? }             → { plan, attached }  needs one of the three
+ *   plan     { prompt?, images?, wanted?, site?, before? }    → { plan, attached, keep }  needs one of the first two or site. before is what the brand has from earlier mixes, keep the ids that come along
  *   lift     { plan, images, borrow? }                        → { pictures, pieces, style, colors }   take things out of photos
  *   study    { plan, images, wish? }                          → { recipe, pieces }   how a picture works, and what this mix needs to make one like it
- *   cutouts  { plan, from: 0|16, refs? }                      → { pieces }   sixteen cutouts
- *   graphics { plan, from: 0|16 }                             → { pieces }   sixteen vector parts
+ *   cutouts  { plan, sheet: 0|1|2, refs? }                    → { pieces }   sixteen cutouts, made one way
+ *   surfaces { plan }                                         → { pieces }   four surfaces to fill shapes with
  *   scenes   { plan, refs? }                                  → { pieces }   three full pictures
  *   add      { plan, request, like? }                         → { pieces }   one to four more
  *   bake     { prompt, plan, facts, pieces, format, move?, note?, current?, others?, seen?, like? } → { idea, sides }
@@ -38,7 +38,7 @@ const urls = (v: unknown) => (Array.isArray(v) ? v.filter(own).slice(0, 6) : [])
 function readPlan(v: unknown): Plan | null {
   const p = v as Plan | null
   const ok =
-    p && typeof p.style === 'string' && Array.isArray(p.palette) && p.palette.length > 0 && Array.isArray(p.objects) && Array.isArray(p.graphics) && Array.isArray(p.words) && p.fonts
+    p && typeof p.style === 'string' && Array.isArray(p.palette) && p.palette.length > 0 && Array.isArray(p.objects) && Array.isArray(p.words) && p.fonts
   return ok && JSON.stringify(p).length < 40_000 ? p : null
 }
 
@@ -57,6 +57,13 @@ function readSiteNotes(v: unknown): Site | undefined {
   const s = v as Partial<Site> | null | undefined
   if (!s || typeof s !== 'object') return undefined
   return { name: text(s.name, 60), phone: text(s.phone, 30), web: text(s.web, 60), about: text(s.about, 300), text: text(s.text, 4000), colors: texts(s.colors, 5, 7), fonts: texts(s.fonts, 3, 40) }
+}
+
+function readBefore(v: unknown): Before | undefined {
+  const b = v as { pieces?: unknown; style?: unknown; fonts?: Partial<Plan['fonts']> } | null | undefined
+  const pieces = readPieces(b?.pieces).slice(0, 48).map((p) => ({ ...p, name: text(p.name, 40) }))
+  if (!b || !pieces.length) return undefined
+  return { pieces, style: text(b.style, 1600), fonts: { display: text(b.fonts?.display, 40), displayWeight: 400, text: text(b.fonts?.text, 40) } }
 }
 
 function readSides(v: unknown): Side[] | undefined {
@@ -91,7 +98,7 @@ export async function POST(request: Request) {
         const site = readSiteNotes(body.site)
         if (!prompt && !images.length && !site) return NextResponse.json({ error: 'Say what you’re making.' }, { status: 400 })
         const wanted = Array.isArray(body.wanted) ? body.wanted.filter((k): k is string => typeof k === 'string' && !!formatOf(k)).slice(0, 8) : []
-        result = await makePlan(ctx, prompt, images, wanted, site)
+        result = await makePlan(ctx, prompt, images, wanted, site, readBefore(body.before))
         break
       }
       case 'site': {
@@ -120,16 +127,14 @@ export async function POST(request: Request) {
       }
       case 'cutouts': {
         if (!plan) return bad()
-        const items = plan.objects.slice(body.from === 16 ? 16 : 0, body.from === 16 ? 32 : 16)
+        const items = sheetOf(plan, body.sheet === 1 || body.sheet === 2 ? body.sheet : 0)
         result = items.length ? await makeCutouts(ctx, plan, items, urls(body.refs)) : { pieces: [], cents: 0 }
         break
       }
-      case 'graphics': {
+      case 'surfaces':
         if (!plan) return bad()
-        const items = plan.graphics.slice(body.from === 16 ? 16 : 0, body.from === 16 ? 32 : 16)
-        result = items.length ? await makeGraphics(ctx, plan, items) : { pieces: [], cents: 0 }
+        result = await makeSurfaces(ctx, plan)
         break
-      }
       case 'scenes':
         if (!plan || !Array.isArray(plan.scenes)) return bad()
         result = await makeScenes(ctx, plan, urls(body.refs))

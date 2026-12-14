@@ -4,7 +4,8 @@ import { fetchOwnImage } from '@/lib/print/server/images'
 import { Nb3Error } from '@/lib/print/server/nb3'
 import type { Format } from '../formats'
 import { safeHex } from '../render'
-import { FACT_BLANKS, type Box, type El, type Facts, type Piece, type Plan, type Side, type WordsEl } from '../types'
+import { PATTERNS, SHAPES, patternOf, shapeOf } from '../shapes'
+import { FACT_BLANKS, type Box, type El, type Facts, type Fill, type Piece, type Plan, type Side, type WordsEl } from '../types'
 import { A, B, DESIGNER, E, N, O, S, ask, pictureParts, str, type Ctx, type Part } from './ask'
 
 /**
@@ -19,7 +20,7 @@ const COLS = 8
 const CELL = 170
 const TAG = 24
 
-async function contactSheet(pieces: Piece[]): Promise<Part[]> {
+export async function contactSheet(pieces: Piece[], title = 'The ingredients, numbered:'): Promise<Part[]> {
   const thumb = (u: string) => u.replace('/image/upload/', '/image/upload/w_300,h_300,c_fit/')
   const fit = CELL - 14
   const tiles = await Promise.all(
@@ -44,8 +45,13 @@ async function contactSheet(pieces: Piece[]): Promise<Part[]> {
     ])
     .jpeg({ quality: 82 })
     .toBuffer()
-  return [{ text: 'The ingredients, numbered:' }, { inlineData: { mimeType: 'image/jpeg', data: sheet.toString('base64') } }]
+  return [{ text: title }, { inlineData: { mimeType: 'image/jpeg', data: sheet.toString('base64') } }]
 }
+
+/** Everything in the drawer, in a line each: no picture, as the names say enough. */
+export const drawer = () =>
+  `Shapes: ${SHAPES.map((x) => `${x.key} (${x.about}${x.hold ? '; holds words' : ''})`).join(', ')}.
+Patterns: ${PATTERNS.map((p) => `${p.key} (${p.about})`).join(', ')}.`
 
 const EL_SCHEMA = O(
   {
@@ -64,13 +70,19 @@ const EL_SCHEMA = O(
     opacity: N(),
     font: E('display', 'text'),
     weight: N(),
-        align: E('left', 'center', 'right'),
+    align: E('left', 'center', 'right'),
     track: N('Letter spacing in ems, e.g. -0.02 or 0.08.'),
     lead: N('Line spacing, e.g. 0.9.'),
     wrap: B('words: wrap sentences to the box.'),
-    shape: E('rect', 'ellipse', 'poly'),
+    shadow: B('piece or shape: a soft shadow, as if it lies on top.'),
+    shape: S('shape: rect, ellipse, poly, or a name from the drawer.'),
     points: A(A(N()), 'poly: corners as [x%, y%] of its box.'),
     radius: N(),
+    line: N('shape: draw only its outline, this thick.'),
+    pattern: S('shape or words: fill with this pattern from the drawer.'),
+    inside: A(N(), 'shape or words: fill with these ingredients, by number.'),
+    ink: S('The second color of a pattern, #hex.'),
+    size: N('How big one repeat is, in units.'),
   },
   ['kind', 'color', 'x', 'y', 'w', 'h'],
 )
@@ -102,6 +114,12 @@ interface RawEl {
   shape?: string
   points?: number[][]
   radius?: number
+  shadow?: boolean
+  line?: number
+  pattern?: string
+  inside?: number[]
+  ink?: string
+  size?: number
 }
 
 const num = (v: unknown, lo: number, hi: number, d: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d)
@@ -112,6 +130,17 @@ function readColor(v: string | undefined, plan: Plan): string {
   if (hex) return safeHex(hex[1], '')
   const name = (v ?? '').trim().toLowerCase()
   return (name && plan.palette.find((c) => c.name.toLowerCase() === name)?.hex) || ''
+}
+
+function readFill(r: RawEl, pieces: Piece[], plan: Plan, color: string): Fill | undefined {
+  const size = r.size ? { size: num(r.size, 4, 1200, 60) } : {}
+  const ink = readColor(r.ink, plan)
+  const some = (Array.isArray(r.inside) ? r.inside : []).flatMap((i) => pieces[Math.round(i) - 1]?.id ?? []).slice(0, 4)
+  if (some.length) return { pieces: some, ...size, ...(ink ? { ink } : {}) }
+  const key = (r.pattern ?? '').trim().toLowerCase()
+  if (!patternOf(key)) return undefined
+  // A pattern in the color it's on is no pattern at all.
+  return { pattern: key, ink: ink && ink !== color ? ink : plan.palette.find((c) => c.hex !== color)!.hex, ...size }
 }
 
 function readEl(r: RawEl, pieces: Piece[], plan: Plan): El | null {
@@ -126,8 +155,9 @@ function readEl(r: RawEl, pieces: Piece[], plan: Plan): El | null {
     const p = pieces[Math.round(r.n ?? 0) - 1]
     if (!p) return null
     const tint = readColor(r.tint, plan)
-    return { ...base, t: 'piece', piece: p.id, ...box, ...(r.flip ? { flip: true } : {}), ...(tint ? { tint } : {}), ...(r.cover ? { cover: true } : {}) }
+    return { ...base, t: 'piece', piece: p.id, ...box, ...(r.flip ? { flip: true } : {}), ...(tint ? { tint } : {}), ...(r.cover ? { cover: true } : {}), ...(r.shadow ? { shadow: true } : {}) }
   }
+  const inside = readFill(r, pieces, plan, color)
   if (r.kind === 'words') {
     // A brace left over from a fact's token would print.
     const text = str(r.text, 400).replace(/\\n/g, '\n').replace(/\{(?!(?:name|phone|web)\})|(?<!\{(?:name|phone|web))\}/g, '')
@@ -144,8 +174,10 @@ function readEl(r: RawEl, pieces: Piece[], plan: Plan): El | null {
       ...(r.track ? { track: num(r.track, -0.1, 0.4, 0) } : {}),
       ...(r.lead ? { lead: num(r.lead, 0.7, 2, 1) } : {}),
       ...(r.wrap ? { wrap: true } : {}),
+      ...(inside ? { inside } : {}),
     }
   }
+  const kind = (r.shape ?? '').trim().toLowerCase()
   const points = (r.points ?? [])
     .filter((p) => Array.isArray(p) && p.length >= 2)
     .slice(0, 40)
@@ -153,23 +185,28 @@ function readEl(r: RawEl, pieces: Piece[], plan: Plan): El | null {
   return {
     ...base,
     t: 'shape',
-    shape: r.shape === 'ellipse' ? 'ellipse' : r.shape === 'poly' && points.length > 2 ? 'poly' : 'rect',
+    shape: kind === 'ellipse' || shapeOf(kind) ? kind : points.length > 2 ? 'poly' : 'rect',
     ...(points.length ? { points } : {}),
     fill: color,
     ...(r.radius ? { radius: num(r.radius, 0, 500, 0) } : {}),
+    ...(r.line ? { line: num(r.line, 0.5, 80, 4) } : {}),
+    ...(r.shadow ? { shadow: true } : {}),
+    ...(inside ? { inside } : {}),
     ...box,
   }
 }
 
 /** A side back in the form it was written in, so the second look edits what it sees. */
 function writeSide(side: Side, pieces: Piece[]) {
+  const number = (id: string) => pieces.findIndex((p) => p.id === id) + 1
+  const full = (f?: Fill) => (f ? { inside: f.pieces?.map(number).filter(Boolean), pattern: f.pattern, ink: f.ink, size: f.size } : {})
   return {
     label: side.label,
     bg: side.bg,
     els: side.els.map((e) => {
-      if (e.t === 'piece') return { ...e, id: undefined, t: undefined, piece: undefined, kind: 'piece', n: pieces.findIndex((p) => p.id === e.piece) + 1 }
-      if (e.t === 'shape') return { ...e, id: undefined, t: undefined, fill: undefined, kind: 'shape', color: e.fill }
-      return { ...e, id: undefined, t: undefined, kind: 'words' }
+      if (e.t === 'piece') return { ...e, id: undefined, t: undefined, piece: undefined, kind: 'piece', n: number(e.piece) }
+      if (e.t === 'shape') return { ...e, ...full(e.inside), ...(e.inside ? {} : { inside: undefined }), id: undefined, t: undefined, fill: undefined, kind: 'shape', color: e.fill }
+      return { ...e, ...full(e.inside), ...(e.inside ? {} : { inside: undefined }), id: undefined, t: undefined, kind: 'words' }
     }),
   }
 }
@@ -182,7 +219,13 @@ function canvasText(f: Format): string {
   if (f.spec) lines.push(`It is trimmed to ${boxText(f.trim)}; whatever touches an edge must run past the canvas edge.`)
   lines.push(`All words stay inside ${boxText(f.safe)}.`)
   const g = f.spec?.guide
-  if (g?.kind === 'circle') lines.push('The piece is a CIRCLE touching that box at its four middles: keep everything that matters well toward the center.')
+  const folds = f.spec?.folds
+  if (f.spec && folds) {
+    const across = folds.direction === 'vertical'
+    const at = folds.at.map((v) => r0(across ? f.trim.x + v * f.trim.w : f.trim.y + v * f.trim.h))
+    lines.push(`It folds at ${across ? 'x' : 'y'} ${at.join(' and ')}. Each panel between folds is its own page: keep every word and face ${r0(Math.min(f.W, f.H) * 0.03)} clear of a fold. Color and pictures may cross.`)
+  }
+  if (g?.kind === 'circle') lines.push('The piece is ROUND, an oval touching that box at its four middles: keep everything that matters well toward the center.')
   if (g?.kind === 'doorhanger' && f.spec) {
     const u = f.W / (f.spec.widthIn + 2 * f.spec.bleedIn)
     const cy = f.spec.bleedIn + g.holeCenterFromTopIn
@@ -205,7 +248,7 @@ export const MOVES = [
   'A full-bleed scene fills the canvas, with the words in its calm area or on one solid panel that cuts into it.',
   'One flat field of the loudest color, one single ingredient, very few words, and a lot of deliberate empty space. Off center.',
   'Before and after: the canvas is divided by a hard edge (not necessarily diagonal) and the two halves tell the story in different colors or pictures.',
-  'A pattern covers most of the canvas at a bold scale, with one solid shape holding the words and an ingredient breaking out of that shape.',
+  'A pattern or surface covers most of the canvas at a bold scale, with one solid shape holding the words and an ingredient breaking out of that shape.',
   'A giant flat silhouette of an ingredient, tinted, as the background, with the same or a related ingredient in full color small against it for a joke of scale.',
   'Stacked bands: the canvas is built from two or three full-width blocks of color at very different heights, with an ingredient crossing from one into the next.',
 ]
@@ -263,7 +306,7 @@ export async function bake(ctx: Ctx, a: BakeArgs): Promise<{ idea: string; sides
   const list = pieces
     .map(
       (p, i) =>
-        `${i + 1}. ${p.name} [${p.role}${p.opaque ? ', full rectangle' : ''}] w/h ${(p.w / p.h).toFixed(2)}${p.cut?.length ? `, cut off flat at its ${p.cut.join(' and ')}` : ''}`,
+        `${i + 1}. ${p.name} [${p.role}${p.how ? `, ${p.how}` : ''}${p.role === 'texture' ? ', a surface to fill shapes with' : p.opaque ? ', full rectangle' : ''}] w/h ${(p.w / p.h).toFixed(2)}${p.cut?.length ? `, cut off flat at its ${p.cut.join(' and ')}` : ''}`,
     )
     .join('\n')
   const fact = (k: keyof Facts) => a.facts[k].trim() || FACT_BLANKS[k]
@@ -284,13 +327,13 @@ ${f.sides.map((s) => `Side "${s.label}": ${s.hint}`).join('\n')}
 
 ${canvasText(f)}
 
-THE LOOK: ${plan.style}
-Colors: ${plan.palette.map((c) => `${c.hex} ${c.name}`).join(', ')}. Use only these.
+THE CAMPAIGN: ${plan.style}
+${plan.hows?.length ? `One artist made the ingredients in different ways on purpose, so there's always a choice. You have the taste: pick the few that make each other better on this piece, and leave the rest on the table.\n` : ''}Colors: ${plan.palette.map((c) => `${c.hex} ${c.name}`).join(', ')}. Use only these.
 Type: display = ${plan.fonts.display} (${plan.fonts.displayWeight}); text = ${plan.fonts.text}.
 
 WORDS to pick from (or write better ones for this piece, using only facts the client gave):
 ${plan.words.map((w) => `- ${w}`).join('\n')}
-Write ${tokens} as ${has.length > 1 ? 'those exact tokens' : 'that exact token'}; filled in as ${has.map((k) => `"${fact(k)}"`).join(', ')}.${real && real.length < 3 ? ' Those are all they have: leave out anything else.' : ''} Never invent an offer, price, date, address or claim.
+Write ${tokens} as ${has.length > 1 ? 'those exact tokens' : 'that exact token'}; filled in as ${has.map((k) => `"${fact(k)}"`).join(', ')}.${real && real.length < 3 ? ' Those are all they have: leave out anything else.' : ''} Never invent an offer, price, date, address or claim, or a service they didn't mention.
 
 INGREDIENTS:
 ${list}
@@ -299,7 +342,12 @@ HOW ELEMENTS WORK
 - els are drawn back to front.
 - piece: give its number and a box. It is fitted inside the box at its own proportions, centered, so match the box to its w/h. With cover it fills the box and crops. A piece that is cut off flat at a side must have that side off the canvas or hidden behind something. tint turns a cutout into a flat silhouette: good for giant quiet background shapes.
 - words: the type is set as large as fits the box, ink edge to ink edge, so THE BOX IS THE SIZE. A headline box should be the size you want the headline to be. Break headline lines yourself with \\n so the lines are similar lengths. For a sentence set wrap true. Display type is for the headline and the offer only.
-- shape: flat rect, ellipse or poly: panels, color blocks, a button behind a call to action, a slash of color.
+- shape: rect, ellipse, poly, or one from THE DRAWER by name: panels, color blocks, a button, a band along an edge, a frame. Drawer shapes are redrawn for whatever box you give them, never stretched. line draws only the outline.
+- Any shape, and big display words too, can be filled with more than a color. pattern names one from the drawer, drawn in ink over the color. inside gives ingredient numbers: a surface repeats, a scene or photo fills it like a window, and one to four cutouts are strewn in a repeat like printed fabric (with ink, as flat silhouettes of that color). size is how big one repeat is.
+- shadow lays a real object on the sheet. It never suits flat artwork.
+
+THE DRAWER, there when it helps and easy to leave shut:
+${drawer()}
 
 WHAT GOOD LOOKS LIKE
 - Start from one idea that suits where this piece is seen. Say it in "idea".${a.move != null && !a.current ? `\n- THE MOVE for this one: ${MOVES[a.move % MOVES.length]} If it truly can't work at this size, bend it rather than falling back on words left, picture right.` : ''}${lead ? `\n- THE LEAD for this one: "${lead.name}" (number ${leadNo}). The obvious product shot already stars on another piece of this campaign, so it may only play a small part here. Swap the lead only if it truly can't carry this idea, and then for another ingredient few would think of.` : ''}

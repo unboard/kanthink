@@ -3,15 +3,18 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { signIn, useSession } from 'next-auth/react'
-import { ArrowUp, Camera, ChevronDown, Download, ImagePlus, Maximize2, Minimize2, PenLine, Plus, RefreshCw, Replace, Trash2, Undo2, X } from 'lucide-react'
+import { ArrowUp, Camera, ChevronDown, ChevronLeft, Download, ImagePlus, Maximize2, Minimize2, PenLine, Plus, RefreshCw, Replace, Shapes, Trash2, Type, Undo2, X } from 'lucide-react'
 import { api, shortId, uploadImage } from '@/components/print/api'
 import { buildPrintPdf } from '@/lib/print/pdf'
 import { loadFonts, look, mend, sideImage, sideVector, sized } from '@/lib/mix/browser'
-import { FORMATS, formatOf } from '@/lib/mix/formats'
-import { FACT_BLANKS, type Board, type El, type Facts, type MixProject, type Piece, type PieceEl, type Plan, type Role, type Side, type Site, fillFacts } from '@/lib/mix/types'
+import { formatOf } from '@/lib/mix/formats'
+import { FACT_BLANKS, type Board, type El, type Facts, type MixProject, type Piece, type PieceEl, type Plan, type Role, type ShapeEl, type Side, type Site, type WordsEl, fillFacts, piecesIn } from '@/lib/mix/types'
 import { restack } from '@/lib/mix/stack'
 import { zip } from '@/lib/mix/zip'
 import { BoardView, boxOf } from './BoardView'
+import { Look } from './Look'
+import { Business, Mark } from './Business'
+import { Formats, Sheet } from './Sheet'
 import { Snap } from './Snap'
 import { Start } from './Start'
 import { Cloud } from './Cloud'
@@ -26,13 +29,18 @@ import { deleteMix, listMixes, onMerged, saveMix, sync } from './store'
  * when nothing is, a canvas, or the words on it.
  */
 
-type Wave = 'cutouts' | 'more' | 'graphics' | 'marks' | 'scenes'
-const WAVES: Record<Wave, { op: string; from?: number; label: string }> = {
-  cutouts: { op: 'cutouts', from: 0, label: 'cutouts' },
-  more: { op: 'cutouts', from: 16, label: 'more cutouts' },
-  graphics: { op: 'graphics', from: 0, label: 'patterns' },
-  marks: { op: 'graphics', from: 16, label: 'shapes and marks' },
+type Wave = 'first' | 'second' | 'third' | 'surfaces' | 'scenes'
+const WAVES: Record<Wave, { op: string; sheet?: number; label: string }> = {
+  first: { op: 'cutouts', sheet: 0, label: 'cutouts' },
+  second: { op: 'cutouts', sheet: 1, label: 'more cutouts' },
+  third: { op: 'cutouts', sheet: 2, label: 'the last cutouts' },
+  surfaces: { op: 'surfaces', label: 'surfaces' },
   scenes: { op: 'scenes', label: 'scenes' },
+}
+/** What a plan calls for. A business that's been here before needs fewer new things drawn. */
+const wavesOf = (plan: Plan): Wave[] => {
+  const sheets = plan.hows?.length || Math.ceil(plan.objects.length / 16)
+  return (Object.keys(WAVES) as Wave[]).filter((w) => (WAVES[w].sheet == null ? w !== 'surfaces' || !!plan.surfaces?.length : WAVES[w].sheet! < sheets))
 }
 const FIRST_BAKES = 4
 
@@ -120,8 +128,34 @@ function fromBrand(b: PrintBrand): { site: Site; images: Attach[] } {
     images: [...(d.logo ? [pic(d.logo, true)] : []), ...d.assets.slice(0, 4).map((a) => pic(a))],
   }
 }
+const bareWeb = (w: string) => w.toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/.*$/, '').trim()
+/** Whether a mix was made for this business. Ones from before mixes kept track go by name or website. */
+export function isFor(m: MixProject, b: PrintBrand): boolean {
+  if (m.brand) return m.brand === b.id
+  const [name, web] = [(b.data.details.business || b.name).trim().toLowerCase(), bareWeb(b.data.details.website || b.data.website || '')]
+  return (!!name && m.facts.name.trim().toLowerCase() === name) || (!!web && bareWeb(m.facts.web) === web)
+}
+/** What a business has from its last few mixes, the things its designs really used first. */
+function earlier(mixes: MixProject[]): { pieces: Piece[]; style: string; fonts: Plan['fonts'] } | undefined {
+  const last = mixes.filter((m) => m.plan && m.pieces.length > 5).slice(0, 4)
+  if (!last.length) return undefined
+  const seen = new Set<string>()
+  const each = last.map((m) => {
+    const used = new Set(m.boards.flatMap((b) => [...piecesIn(b)]))
+    return m.pieces.filter((p) => !p.tossed && !p.source && !p.svg && p.role !== 'logo').sort((a, b) => Number(used.has(b.id)) - Number(used.has(a.id)))
+  })
+  const pieces = each.flatMap((l, i) => l.slice(0, i ? 12 : 26)).filter((p) => !seen.has(p.url) && seen.add(p.url)).slice(0, 48)
+  return { pieces, style: last[0].plan!.style, fonts: last[0].plan!.fonts }
+}
 type Wait = Wave | 'plan' | 'add' | 'site' | 'lift' | 'logo' | 'like'
 const WAITING: Record<Exclude<Wait, Wave>, string> = { plan: '', add: 'yours', site: 'what’s on the website', lift: 'things from your pictures', logo: 'your logo', like: 'what your picture needs' }
+/** When two of these are done, or all there are. */
+const twoOf = (all: Promise<unknown>[]) =>
+  new Promise<void>((ok) => {
+    let left = Math.min(2, all.length)
+    if (!left) ok()
+    for (const p of all) void p.finally(() => --left === 0 && ok())
+  })
 type Sorted = { name: string; role: Role | 'inspiration' | 'junk' }
 /** A whole message that is just a web address. */
 const ADDRESS = /^(https?:\/\/)?([a-z0-9-]+\.)+[a-z]{2,}(\/\S*)?$/i
@@ -150,6 +184,8 @@ export function MixStudio() {
   const [text, setText] = useState('')
   const [attached, setAttached] = useState<Attach[]>([])
   const [site, setSite] = useState('')
+  const [reading, setReading] = useState<string | null>(null)
+  const [choosing, setChoosing] = useState(false)
   const [brands, setBrands] = useState<PrintBrand[]>([])
   const [brand, setBrand] = useState<PrintBrand | null>(null)
   /** Pictures taken earlier, on any device, not used yet. */
@@ -158,7 +194,7 @@ export function MixStudio() {
   const [snaps, setSnaps] = useState<Attach[]>([])
   const [uploading, setUploading] = useState(false)
   const [wanted, setWanted] = useState<string[]>([])
-  const [menu, setMenu] = useState<'mixes' | 'board' | 'sizes' | 'facts' | null>(null)
+  const [menu, setMenu] = useState<'board' | 'sizes' | 'facts' | 'look' | null>(null)
   const [undo, setUndo] = useState<Board[][]>([])
   const [notice, setNotice] = useState<string | null>(null)
 
@@ -217,7 +253,7 @@ export function MixStudio() {
     setStage(null)
     curtain.current = null
     dust.current?.clear()
-    setMissing(p?.plan && p.pieces.length < 20 ? (Object.keys(WAVES) as Wave[]) : [])
+    setMissing(p?.plan && p.pieces.length < 20 ? wavesOf(p.plan) : [])
     window.history.replaceState(null, '', p ? `/mix?m=${p.id}` : '/mix')
   }, [])
 
@@ -286,6 +322,21 @@ export function MixStudio() {
     if (b) setBrands((l) => [b, ...l.filter((x) => x.id !== b.id)])
   }, [])
 
+  /** A website becomes a business there and then, so what's next is asked in its name. */
+  const readSite = async (address: string) => {
+    if (status !== 'authenticated') return void signIn('google', { callbackUrl: '/mix' })
+    setReading(address.replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/$/, ''))
+    try {
+      const r = await call<{ brand: PrintBrand | null }>({ op: 'site', url: address })
+      if (r.brand) chooseBrand(r.brand)
+      else say('That website didn’t say enough to go on. Just write what you need instead.')
+    } catch (e) {
+      say(errText(e))
+    } finally {
+      setReading(null)
+    }
+  }
+
   const used = useCallback((pics: Attach[]) => {
     const ids = pics.map((p) => p.id)
     setFinds((l) => l.filter((f) => !ids.includes(f.id)))
@@ -342,7 +393,7 @@ export function MixStudio() {
     async (id: string, plan: Plan, w: Wave, refs: string[]): Promise<boolean> => {
       working(w, true)
       try {
-        const r = await call<{ pieces: Piece[] }>({ op: WAVES[w].op, from: WAVES[w].from, plan, refs })
+        const r = await call<{ pieces: Piece[] }>({ op: WAVES[w].op, sheet: WAVES[w].sheet, plan, refs })
         addTo(id, r.pieces, r.cents)
         setMissing((m) => m.filter((x) => x !== w))
         return true
@@ -496,6 +547,28 @@ export function MixStudio() {
     [addTo, say],
   )
 
+  /** A shop without a website is remembered from what they typed here. */
+  const remember = useCallback(async () => {
+    const p = live.current
+    if (!p?.plan) return
+    const logo = p.pieces.find((x) => x.role === 'logo' && !x.tossed)
+    const data: Partial<BrandKit> = {
+      website: p.facts.web || undefined,
+      logo: logo ? { id: logo.id, url: logo.url, width: logo.w, height: logo.h } : null,
+      colors: p.plan.palette.map((c) => ({ hex: c.hex, name: c.name })),
+      details: { business: p.facts.name, phone: p.facts.phone || undefined, website: p.facts.web || undefined },
+      fonts: [p.plan.fonts.display, p.plan.fonts.text],
+    }
+    try {
+      const { brand: b } = await api<{ brand: PrintBrand }>('/api/print/brands', { method: 'POST', json: { name: p.facts.name, data } })
+      chooseBrand(b)
+      update(p.id, (x) => ({ ...x, brand: b.id }))
+    } catch (e) {
+      // Nothing to stop for: the mix itself has everything it needs.
+      console.error('[mix] remember', e)
+    }
+  }, [chooseBrand, update])
+
   const begin = useCallback(async () => {
     const typed = text.trim()
     const address = site.trim()
@@ -544,32 +617,44 @@ export function MixStudio() {
         working('site', false)
       }
       if (pics.length > yours.length) bring(pics)
-      const r = await call<{ plan: Plan; attached: Sorted[] }>({ op: 'plan', prompt: typed, images: pics.map((a) => a.url), wanted, site: about })
+      const before = kit ? earlier((await listMixes()).filter((m) => m.id !== p.id && isFor(m, kit!))) : undefined
+      const r = await call<{ plan: Plan; attached: Sorted[]; keep: string[] }>({ op: 'plan', prompt: typed, images: pics.map((a) => a.url), wanted, site: about, before })
       setWanted([])
       used(yours)
       const mine = asPieces(pics, r.attached)
+      const kept = r.keep.flatMap((id) => before?.pieces.find((x) => x.id === id) ?? []).filter((k) => !mine.some((m) => m.url === k.url))
+      if (!kit && r.plan.facts.name) {
+        const known = brands.find((b) => b.name.trim().toLowerCase() === r.plan.facts.name.trim().toLowerCase())
+        if (known) {
+          kit = known
+          chooseBrand(known)
+        }
+      }
       const facts = { name: r.plan.facts.name || about?.name || '', phone: r.plan.facts.phone || about?.phone || '', web: r.plan.facts.web || about?.web || '' }
       const brief = [
         typed,
         about && `From their website, as facts only: ${[about.name, about.about, about.text.slice(0, 1800)].filter(Boolean).join('\n')}`,
         !typed && !about && `A collection gathered from pictures of ${r.attached.map((a) => a.name).join(', ')}. There is no business yet, so don’t invent one.`,
       ]
-      update(p.id, (x) => ({ ...x, prompt: brief.filter(Boolean).join('\n\n'), plan: r.plan, facts, pieces: mine, brand: kit?.id, cents: x.cents + r.cents }))
+      update(p.id, (x) => ({ ...x, prompt: brief.filter(Boolean).join('\n\n'), plan: r.plan, facts, pieces: [...mine, ...kept], brand: kit?.id, cents: x.cents + r.cents }))
+      // Named for the first time: it's a business from now on.
+      if (!kit && facts.name && status === 'authenticated') void remember()
       requestAnimationFrame(() => {
         if (live.current?.id === p.id) dust.current?.gather([...document.querySelectorAll('[data-piece]')].map((e) => e.getBoundingClientRect()))
       })
       const refs = mine.filter((m) => m.role !== 'logo').map((m) => m.url)
       const photos = mine.filter((m) => m.opaque && m.role === 'photo').map((m) => m.url).slice(0, 4)
       if (photos.length) void liftFrom(p.id, r.plan, photos)
-      const cut = Promise.all([runWave(p.id, r.plan, 'cutouts', refs), runWave(p.id, r.plan, 'more', refs)])
-      const rest = Promise.all([runWave(p.id, r.plan, 'graphics', []), runWave(p.id, r.plan, 'marks', []), runWave(p.id, r.plan, 'scenes', refs)])
+      const all = wavesOf(r.plan).map((w) => ({ w, done: runWave(p.id, r.plan, w, w === 'surfaces' ? [] : refs) }))
+      const cut = all.filter(({ w }) => WAVES[w].sheet != null).map(({ done }) => done)
       working('plan', false)
       // Pictures alone are a collection. With nothing to promote yet, canvases wait to be asked for.
       const keys = r.plan.formats.map((f) => f.key).slice(0, typed || about ? Math.max(FIRST_BAKES, wanted.length) : wanted.length)
       // The first canvas starts as soon as there's enough to bake with; the rest get the whole cloud.
-      await cut
+      // With more than one way of making things on the table, there's a choice to design with.
+      await twoOf(cut)
       if ((live.current?.pieces.length ?? 0) > 5 && keys[0]) bakeBoard(p.id, { format: keys[0] })
-      await rest
+      await Promise.all(all.map(({ done }) => done))
       if (!live.current?.pieces.length) throw new Error('The ingredients didn’t come out this time. Try again.')
       void slideUp(p.id)
       keys.slice(1).forEach((format) => bakeBoard(p.id, { format }))
@@ -586,7 +671,7 @@ export function MixStudio() {
       working('plan', false)
       working('site', false)
     }
-  }, [attached, bakeBoard, brand, chooseBrand, liftFrom, runWave, say, slideUp, show, site, text, update, used, wanted])
+  }, [attached, bakeBoard, brand, brands, chooseBrand, remember, status, liftFrom, runWave, say, slideUp, show, site, text, update, used, wanted])
 
   // -------------------------------------------------------------------------
   // Adding to a mix that already has a look
@@ -816,7 +901,12 @@ export function MixStudio() {
         sides: b.sides.map((s) => ({
           ...s,
           els: s.els.map((e) => {
-            if (e.t !== 'piece' || e.piece !== id) return e
+            if (e.t !== 'piece') {
+              if (!e.inside?.pieces?.includes(id)) return e
+              const left = e.inside.pieces.filter((x) => x !== id)
+              return { ...e, inside: left.length ? { ...e.inside, pieces: left } : undefined }
+            }
+            if (e.piece !== id) return e
             const other = standIn(e, rest)
             return other ? swapTo(e, other) : e
           }),
@@ -841,10 +931,30 @@ export function MixStudio() {
     const side = to?.side ?? Math.max(0, b.sides.findIndex((s) => s.els.some((e) => e.id === pick?.el)))
     const k = placedAt(p, trim)
     const [cx, cy] = to ? [trim.x + to.x * trim.w, trim.y + to.y * trim.h] : [trim.x + trim.w / 2, trim.y + trim.h / 2]
-    const el: PieceEl = { id: shortId(), t: 'piece', piece: p.id, w: p.w * k, h: p.h * k, x: cx - (p.w * k) / 2, y: cy - (p.h * k) / 2 }
+    const box = { w: p.w * k, h: p.h * k, x: cx - (p.w * k) / 2, y: cy - (p.h * k) / 2 }
+    // A surface is something to fill with, so it lands as a panel of itself: stretch it and there's more.
+    const el: El = p.role === 'texture' ? { id: shortId(), t: 'shape', shape: 'rect', ...box, fill: mix.plan?.palette.at(-1)?.hex ?? '#ffffff', inside: { pieces: [p.id] } } : { id: shortId(), t: 'piece', piece: p.id, ...box }
     setBoard(mix.id, b.id, (x) => ({ ...x, sides: x.sides.map((s, i) => (i === side ? { ...s, els: [...s.els, el] } : s)) }))
     setPick({ board: b.id, el: el.id })
     setPiece(null)
+  }
+
+  /** Something of their own on a canvas: a line of words, or a shape to fill. */
+  const addOwn = (b: Board, what: 'words' | 'shape') => {
+    const f = formatOf(b.format)
+    if (!mix?.plan || !f) return
+    const { trim } = f
+    const ink = mix.plan.palette[0]?.hex ?? '#111111'
+    const size = Math.min(trim.w, trim.h) * 0.13
+    const el: El =
+      what === 'words'
+        ? ({ id: shortId(), t: 'words', text: 'Your words', font: 'display', size, color: ink, align: 'center', x: trim.x + trim.w * 0.1, y: trim.y + trim.h * 0.42, w: trim.w * 0.8, h: size * 1.3 } as WordsEl)
+        : ({ id: shortId(), t: 'shape', shape: 'rect', fill: pop ?? ink, x: trim.x + trim.w * 0.3, y: trim.y + trim.h * 0.3, w: trim.w * 0.4, h: trim.h * 0.4 } as ShapeEl)
+    setUndo((u) => [...u.slice(-19), mix.boards])
+    setBoard(mix.id, b.id, (x) => ({ ...x, sides: x.sides.map((s, i) => (i === 0 ? { ...s, els: [...s.els, el] } : s)) }))
+    setPick({ board: b.id, el: el.id })
+    setMenu(what === 'shape' ? 'look' : null)
+    if (what === 'words') setTimeout(() => typeNow.current?.(), 80)
   }
 
   const askFor = async (request: string, like?: Piece) => {
@@ -924,28 +1034,6 @@ export function MixStudio() {
       say(errText(e))
     } finally {
       working('logo', false)
-    }
-  }
-
-  /** A shop without a website is remembered from what they typed here. */
-  const remember = async () => {
-    const p = live.current
-    if (!p?.plan) return
-    const logo = p.pieces.find((x) => x.role === 'logo' && !x.tossed)
-    const data: Partial<BrandKit> = {
-      website: p.facts.web || undefined,
-      logo: logo ? { id: logo.id, url: logo.url, width: logo.w, height: logo.h } : null,
-      colors: p.plan.palette.map((c) => ({ hex: c.hex, name: c.name })),
-      details: { business: p.facts.name, phone: p.facts.phone || undefined, website: p.facts.web || undefined },
-      fonts: [p.plan.fonts.display, p.plan.fonts.text],
-    }
-    try {
-      const { brand: b } = await api<{ brand: PrintBrand }>('/api/print/brands', { method: 'POST', json: { name: p.facts.name, data } })
-      chooseBrand(b)
-      update(p.id, (x) => ({ ...x, brand: b.id }))
-      say(`${b.name} is ready for your next mix.`)
-    } catch (e) {
-      say(errText(e))
     }
   }
 
@@ -1471,7 +1559,7 @@ export function MixStudio() {
     const last = undo[undo.length - 1]
     if (!last || !mix) return
     setUndo((u) => u.slice(0, -1))
-    update(mix.id, (p) => ({ ...p, boards: last, pieces: p.pieces.map((x) => (x.tossed && last.some((b) => b.sides.some((s) => s.els.some((e) => e.t === 'piece' && e.piece === x.id))) ? { ...x, tossed: false } : x)) }))
+    update(mix.id, (p) => ({ ...p, boards: last, pieces: p.pieces.map((x) => (x.tossed && last.some((b) => piecesIn(b).has(x.id)) ? { ...x, tossed: false } : x)) }))
   }
 
   // -------------------------------------------------------------------------
@@ -1483,6 +1571,11 @@ export function MixStudio() {
   const theme = pop ? ({ '--pop': pop, '--pop-ink': inkOn(pop) } as React.CSSProperties) : undefined
 
   const firstBakes = text.trim() || site.trim() || brand || !attached.length ? Math.max(FIRST_BAKES, wanted.length) : wanted.length
+  const shelf = useMemo(() => {
+    const made = others.filter((o) => o.plan && o.pieces.length)
+    return brand ? [...made.filter((o) => isFor(o, brand)), ...made.filter((o) => !isFor(o, brand))] : made
+  }, [others, brand])
+  const again = !!brand && !!earlier(others.filter((o) => isFor(o, brand)))
   const signedOut = status === 'unauthenticated'
 
   const pictures = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1520,10 +1613,30 @@ export function MixStudio() {
       <div className="flex flex-col h-full" style={theme}>
         {/* Top */}
         <header className="relative z-30 flex items-center gap-1 px-3 h-[54px] shrink-0">
-          <button type="button" className="mix-btn" onClick={() => setMenu(menu === 'mixes' ? null : 'mixes')} aria-expanded={menu === 'mixes'}>
-            <span className="truncate max-w-[46vw]">{plan?.title ?? 'The Mix'}</span>
-            <ChevronDown size={15} aria-hidden />
-          </button>
+          {mix ? (
+            <button type="button" className="mix-btn min-w-0" onClick={() => show(null)} title="All your mixes">
+              <ChevronLeft size={18} className="-ml-1.5 shrink-0" aria-hidden />
+              <span className="truncate max-w-[46vw]">{plan?.title ?? 'The Mix'}</span>
+              <span className="sr-only">, back to all your mixes</span>
+            </button>
+          ) : (
+            <button type="button" className="mix-btn mix-who" disabled={!!reading} onClick={() => setChoosing(true)}>
+              {reading ? (
+                <span className="truncate">Reading {reading}</span>
+              ) : brand ? (
+                <>
+                  <Mark brand={brand} />
+                  <span className="truncate">{brand.name}</span>
+                  <ChevronDown size={16} className="shrink-0" aria-hidden />
+                </>
+              ) : (
+                <>
+                  {brands.length ? 'Choose a business' : 'Add your business'}
+                  {brands.length > 0 && <ChevronDown size={16} aria-hidden />}
+                </>
+              )}
+            </button>
+          )}
           <span className="flex-1" />
           {mix && !stage && mix.cents > 0 && (
             <span className="text-[13px] px-2" style={{ color: 'var(--soft)' }} title="What this mix has cost so far">
@@ -1541,48 +1654,10 @@ export function MixStudio() {
               {exporting ? 'Packing' : phone ? 'Pack' : 'Download pack'}
             </button>
           )}
-          {menu === 'mixes' && (
-            <div className="mix-panel absolute left-3 top-[52px] w-[290px] p-1.5 max-h-[60vh] overflow-auto">
-              <button type="button" className="mix-btn w-full" onClick={() => show(null)}>
-                <Plus size={17} aria-hidden /> New mix
-              </button>
-              {[...(mix ? [mix] : []), ...others.filter((o) => o.id !== mix?.id)].map((o) => (
-                <div key={o.id} className="flex items-center">
-                  <button
-                    type="button"
-                    className="mix-btn flex-1 min-w-0"
-                    onClick={async () => {
-                      const all = await listMixes()
-                      setOthers(all)
-                      const p = o.id === mix?.id ? mix : all.find((x) => x.id === o.id)
-                      if (p) show(p)
-                    }}
-                  >
-                    <span className="truncate">{o.plan?.title ?? o.prompt}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="mix-btn is-icon"
-                    aria-label={`Delete ${o.plan?.title ?? 'this mix'}`}
-                    title="Delete"
-                    onClick={() => {
-                      if (!window.confirm(`Delete “${o.plan?.title ?? o.prompt.slice(0, 40)}”? This can’t be undone.`)) return
-                      deleteMix(o.id)
-                      setOthers((l) => l.filter((x) => x.id !== o.id))
-                      if (o.id === mix?.id) {
-                        live.current = null
-                        show(null)
-                      }
-                    }}
-                  >
-                    <Trash2 size={16} style={{ color: 'var(--soft)' }} />
-                  </button>
-                </div>
-              ))}
-              <Link href="/print" className="mix-btn w-full" style={{ color: 'var(--soft)' }}>
-                Print studio
-              </Link>
-            </div>
+          {!mix && (
+            <Link href="/print" className="mix-btn" style={{ color: 'var(--soft)' }}>
+              Print studio
+            </Link>
           )}
         </header>
 
@@ -1591,11 +1666,8 @@ export function MixStudio() {
             <Start
               text={text}
               setText={setText}
-              site={site}
-              setSite={setSite}
               brand={brand}
-              brands={brands}
-              chooseBrand={chooseBrand}
+              reading={reading}
               tray={tray}
               attached={attached}
               setAttached={setAttached}
@@ -1611,9 +1683,19 @@ export function MixStudio() {
               signIn={() => signIn('google', { callbackUrl: '/mix' })}
               ready={ready}
               go={submit}
-              others={others}
+              mixes={shelf}
+              openMix={(o) => void listMixes().then((all) => {
+                setOthers(all)
+                const p = all.find((x) => x.id === o.id)
+                if (p) show(p)
+              })}
+              removeMix={(o) => {
+                if (!window.confirm(`Delete “${o.plan?.title ?? o.prompt.slice(0, 40)}”? This can’t be undone.`)) return
+                deleteMix(o.id)
+                setOthers((l) => l.filter((x) => x.id !== o.id))
+              }}
               addToOther={(o) => void addToOther(o)}
-              cost={`About ${money(firstBakes ? 90 + 14 * firstBakes + (attached.length || site.trim() || brand ? 13 : 0) : 105)}`}
+              cost={`About ${money((again ? 66 : 80) + 14 * firstBakes + (attached.length || brand?.data.assets.length ? 13 : 0))}`}
             />
           )
         ) : (
@@ -1660,7 +1742,7 @@ export function MixStudio() {
                   {cooking && <span>· still adding {[...waves].map((w) => (w in WAVES ? WAVES[w as Wave].label : WAITING[w as Exclude<Wait, Wave>])).filter(Boolean).join(', ')}</span>}
                   {!cooking && missing.length > 0 && plan && (
                     <button type="button" className="mix-btn" style={{ height: 30 }} onClick={() => missing.forEach((w) => void runWave(mix.id, plan, w, mix.pieces.filter((p) => p.role === 'photo').map((p) => p.url).slice(0, 4)))}>
-                      {phone ? 'Add what didn’t come out' : `Add the ${missing.map((w) => WAVES[w].label).join(' and ')} that didn’t come out`}
+                      Add what didn’t come out
                     </button>
                   )}
                 </>
@@ -1708,9 +1790,15 @@ export function MixStudio() {
                           <span className="truncate">{busy[b.id] && b.sides.length ? busy[b.id] : at.all > 200 ? f.size : ''}</span>
                         </button>
                         {menu === 'board' && pick?.board === b.id && (
-                          <div data-keep className="mix-panel mix-label-menu" style={{ top: Math.min(LABEL, layout.h - at.y - 176) }}>
+                          <div data-keep className="mix-panel mix-label-menu" style={{ top: Math.min(LABEL, layout.h - at.y - 252) }}>
                             <button type="button" className="mix-btn" disabled={!!busy[b.id]} onClick={() => another(b.format, b)}>
                               <RefreshCw size={16} aria-hidden /> Make a different one
+                            </button>
+                            <button type="button" className="mix-btn" onClick={() => addOwn(b, 'words')}>
+                              <Type size={16} aria-hidden /> Add words
+                            </button>
+                            <button type="button" className="mix-btn" onClick={() => addOwn(b, 'shape')}>
+                              <Shapes size={16} aria-hidden /> Add a shape
                             </button>
                             <button type="button" className="mix-btn" disabled={exporting} onClick={() => downloadBoard(b, false)}>
                               <Download size={16} aria-hidden /> {f.spec ? 'Print PDF, with bleed' : 'PNG, ready to post'}
@@ -1780,13 +1868,10 @@ export function MixStudio() {
                 </button>
               </div>
               {menu === 'sizes' && (
-                <div data-keep className="mix-panel absolute right-3 top-[52px] z-20 p-1.5 w-[250px] max-h-[calc(100%-130px)] overflow-auto" style={{ touchAction: 'pan-y' }}>
-                  {FORMATS.map((f) => (
-                    <button key={f.key} type="button" className="mix-btn w-full justify-between" disabled={!inCloud} onClick={() => another(f.key)}>
-                      {f.name}
-                      <span className="text-[12.5px] font-normal" style={{ color: 'var(--soft)' }}>{f.size}</span>
-                    </button>
-                  ))}
+                <div data-keep>
+                  <Sheet title="Make another" onClose={() => setMenu(null)}>
+                    <Formats on={[]} onPick={(key) => inCloud && another(key)} />
+                  </Sheet>
                 </div>
               )}
               {menu === 'facts' && (
@@ -1808,11 +1893,6 @@ export function MixStudio() {
                       {waves.has('logo') ? 'Adding your logo…' : mix.pieces.some((p) => p.role === 'logo' && !p.tossed) ? 'Change logo' : 'Add your logo'}
                       <input type="file" accept="image/*" className="sr-only" disabled={waves.has('logo')} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void addLogo(f) }} />
                     </label>
-                    {!mix.brand && mix.facts.name.trim() && (
-                      <button type="button" className="mix-btn" onClick={() => void remember()}>
-                        Remember for next time
-                      </button>
-                    )}
                   </div>
                   <p className="text-[13px]" style={{ color: 'var(--soft)' }}>Every piece updates as you type.</p>
                 </div>
@@ -1824,7 +1904,7 @@ export function MixStudio() {
                     pics={snaps}
                     uploading={uploading}
                     first={board?.format ?? 'flyer-letter'}
-                    busy={!plan || waves.has('plan') || waves.has('cutouts') || waves.has('lift')}
+                    busy={!plan || waves.has('plan') || waves.has('first') || waves.has('lift')}
                     onLike={(formats, like) => void makeLike(formats, like)}
                     onTake={(like) => {
                       const pics = snaps
@@ -1837,6 +1917,8 @@ export function MixStudio() {
                   />
                 </div>
               )}
+
+              {menu === 'look' && board && plan && (chosen?.t === 'shape' || chosen?.t === 'words') && !typing && <Look el={chosen} plan={plan} pieces={mix.pieces} onChange={(el, more) => changeEl(board.id, el, !more)} />}
 
               {/* The one input */}
               <div data-keep className="absolute inset-x-0 bottom-0 z-10 px-3 pointer-events-none" style={{ paddingBottom: 'max(14px, env(safe-area-inset-bottom))' }}>
@@ -1858,7 +1940,7 @@ export function MixStudio() {
                         </>
                       ) : chosen ? (
                         <span className="flex-1 min-w-0 truncate text-[15px] px-1.5 h-[38px] leading-[38px]">
-                          {chosen.t === 'piece' ? mix.pieces.find((p) => p.id === chosen.piece)?.name : 'Color shape'}
+                          {chosen.t === 'piece' ? mix.pieces.find((p) => p.id === chosen.piece)?.name : 'Shape'}
                         </span>
                       ) : (
                         <textarea
@@ -1876,6 +1958,12 @@ export function MixStudio() {
                           disabled={!!busy[board.id]}
                           className="flex-1 min-w-0 resize-none text-[16px] leading-snug px-1.5 py-2"
                         />
+                      )}
+                      {(chosen?.t === 'shape' || chosen?.t === 'words') && !typing && (
+                        <button type="button" className={`mix-btn${phone ? ' is-icon' : ''}`} aria-expanded={menu === 'look'} aria-label="Color and fill" onClick={() => setMenu(menu === 'look' ? null : 'look')}>
+                          <span className="mix-swatch" style={{ background: chosen.t === 'shape' ? chosen.fill : chosen.color }} aria-hidden />
+                          {!phone && 'Fill'}
+                        </button>
                       )}
                       {chosen?.t === 'piece' && (
                         <button type="button" className="mix-btn" onClick={swap}>
@@ -1930,6 +2018,8 @@ export function MixStudio() {
             </main>
           </>
         )}
+
+        {choosing && !mix && <Business brand={brand} brands={brands} count={(b) => others.filter((o) => o.plan && isFor(o, b)).length} choose={chooseBrand} read={(a) => void readSite(a)} onClose={() => setChoosing(false)} />}
 
         {notice && (
           <div role="status" className="fixed left-1/2 -translate-x-1/2 bottom-24 z-50 w-[min(480px,calc(100vw-32px))] rounded-xl px-4 py-3 text-[14.5px]" style={{ background: 'var(--ink)', color: '#fff' }}>

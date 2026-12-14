@@ -2,7 +2,12 @@
 
 import { useEffect, useRef } from 'react'
 import { X } from 'lucide-react'
-import type { Format } from '@/lib/mix/formats'
+import { FORMATS, GROUPS, type Format } from '@/lib/mix/formats'
+
+/** An ordinary mouse wheel moves a row along too. */
+export const sideways = (e: React.WheelEvent<HTMLElement>) => {
+  if (!e.deltaX) e.currentTarget.scrollLeft += e.deltaY
+}
 
 /** A sheet that comes up from the bottom of a phone, and sits in the middle of anything bigger. */
 export function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
@@ -40,6 +45,21 @@ export function FormatPick({ format: f, on, onPick }: { format: Format; on: bool
         </span>
       </span>
       <span>{f.name}</span>
+      <small>{f.size}</small>
     </button>
   )
+}
+
+/** Everything a mix can be, under the names people ask a print shop for. */
+export function Formats({ on, onPick }: { on: string[]; onPick: (key: string) => void }) {
+  return GROUPS.map((g) => (
+    <div key={g}>
+      <h3 className="text-[15px] font-semibold mb-1">{g}</h3>
+      <div className="grid grid-cols-3 sm:grid-cols-4 gap-1 -mx-1">
+        {FORMATS.filter((f) => f.group === g).map((f) => (
+          <FormatPick key={f.key} format={f} on={on.includes(f.key)} onPick={() => onPick(f.key)} />
+        ))}
+      </div>
+    </div>
+  ))
 }

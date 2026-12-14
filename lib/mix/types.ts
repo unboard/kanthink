@@ -26,6 +26,8 @@ export interface Piece {
   opaque?: boolean
   /** Edges where the picture is cut off in a straight line, so they belong at a canvas edge. */
   cut?: Edge[]
+  /** How it was made, in a word or two: a studio photo, cut paper, ink. A mix has several on purpose. */
+  how?: string
   tossed?: boolean
   /** A snapshot things were taken from. It stays in the cloud, and no canvas uses it unless it's placed by hand. */
   source?: boolean
@@ -63,8 +65,13 @@ export interface Plan {
   fonts: { display: string; displayWeight: number; text: string }
   words: string[]
   scenes: string[]
-  objects: { name: string; describe: string; role: 'hero' | 'object' }[]
-  graphics: { name: string; describe: string; role: 'texture' | 'accent' }[]
+  /** The different ways this mix's pieces are made. A sheet of cutouts is drawn in one of them, so they don't rub off on each other. */
+  hows?: { name: string; how: string }[]
+  objects: { name: string; describe: string; role: 'hero' | 'object'; how?: number }[]
+  /** Surfaces and repeats that can fill any shape. */
+  surfaces?: { name: string; describe: string }[]
+  /** Only in mixes from before the shape drawer (lib/mix/shapes.ts). */
+  graphics?: { name: string; describe: string; role: 'texture' | 'accent' }[]
   /** Formats worth making for this job, best first, with why in a few words. */
   formats: { key: string; why: string }[]
 }
@@ -74,6 +81,20 @@ export interface Box {
   y: number
   w: number
   h: number
+}
+
+/**
+ * What's inside a shape or a run of letters instead of one flat color. It belongs to the
+ * shape, not to its size: make the shape bigger and there's more of it.
+ */
+export interface Fill {
+  /** A repeat from the drawer (PATTERNS in shapes.ts), in `ink` over the shape's own color. */
+  pattern?: string
+  /** Or pieces: one surface repeats, one picture covers, cutouts are strewn in a repeat. */
+  pieces?: string[]
+  ink?: string
+  /** One repeat, in board units. */
+  size?: number
 }
 
 interface ElBase extends Box {
@@ -87,6 +108,7 @@ export interface PieceEl extends ElBase {
   flip?: boolean
   tint?: string
   cover?: boolean
+  shadow?: boolean
 }
 export interface WordsEl extends ElBase {
   t: 'words'
@@ -98,13 +120,19 @@ export interface WordsEl extends ElBase {
   track?: number
   lead?: number
   wrap?: boolean
+  inside?: Fill
 }
 export interface ShapeEl extends ElBase {
   t: 'shape'
-  shape: 'rect' | 'ellipse' | 'poly'
+  /** rect, ellipse, poly, or a key from the drawer (SHAPES in shapes.ts). */
+  shape: string
   points?: [number, number][]
   fill: string
   radius?: number
+  inside?: Fill
+  /** Only its outline, this thick. */
+  line?: number
+  shadow?: boolean
 }
 /** Everything is in board units: the sheet's long side is 1000. */
 export type El = PieceEl | WordsEl | ShapeEl
@@ -146,3 +174,7 @@ export const unfillFacts = (text: string, facts: Facts, was: string) => {
 
 export const fillFacts = (text: string, facts: Facts) =>
   text.replace(/\{(name|phone|web)\}/g, (_, k: keyof Facts) => facts[k].trim() || FACT_BLANKS[k])
+
+/** Every ingredient a canvas draws with, whether it's placed or inside something. */
+export const piecesIn = (board: Pick<Board, 'sides'>): Set<string> =>
+  new Set(board.sides.flatMap((s) => s.els.flatMap((e) => (e.t === 'piece' ? [e.piece] : (e.inside?.pieces ?? [])))))

@@ -1,6 +1,6 @@
 /*
- * The way into The Mix: a cloud of pixels in the same sky the ingredients will fill, a box
- * to write in, and three cards for what goes in with it. Also the sheets they open.
+ * Home: a flock of pixels in the same sky the ingredients will fill, a box to write in,
+ * and the designs made so far. Also the sheets they open.
  */
 
 .mix-show {
@@ -29,24 +29,49 @@
 .mix-pixels.is-up {
   opacity: 1;
 }
-/* Where the cloud keeps to. */
+/* Where the flock keeps to. */
 .mix-air {
-  position: relative;
   flex: 1 1 0;
-  min-height: 40px;
-  margin: 0 10px 10px;
-  cursor: pointer;
-  touch-action: none;
+  min-height: 90px;
+  margin: 0 10px;
 }
 .mix-desk {
   position: relative;
   flex: none;
   width: 100%;
-  max-width: 744px;
+  max-width: 800px;
   margin: 0 auto;
-  padding: 0 12px max(12px, env(safe-area-inset-bottom));
+  padding: 0 12px;
   display: grid;
-  gap: 8px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.mix-desk h1 {
+  margin: 0 6px 8px;
+  font-size: clamp(34px, 5.4vw, 62px);
+  line-height: 1;
+  font-weight: 750;
+  letter-spacing: -0.045em;
+  text-wrap: balance;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.mix-who {
+  height: 44px;
+  max-width: 70vw;
+  padding: 0 12px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.78);
+  font-size: 15px;
+  font-weight: 650;
+}
+.mix-who:hover {
+  background: #fff;
+}
+.mix-mark {
+  max-width: 64px;
+  height: 26px;
+  object-fit: contain;
 }
 
 .mix-ask {
@@ -77,20 +102,140 @@
   font-size: 13.5px;
   color: var(--soft);
 }
-.mix-idea {
+.mix-add {
   height: 44px;
+  min-width: 44px;
   margin-left: -8px;
   padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
   border-radius: 12px;
   font-size: 15px;
   font-weight: 550;
-  text-decoration: underline;
-  text-decoration-color: rgba(24, 32, 35, 0.28);
-  text-underline-offset: 4px;
+  white-space: nowrap;
 }
-.mix-idea:hover {
+.mix-add + .mix-add {
+  margin-left: 0;
+}
+.mix-add:hover {
   background: var(--table);
 }
+.mix-add img {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 2px solid #fff;
+  object-fit: cover;
+  box-shadow: 0 1px 3px rgba(24, 32, 35, 0.3);
+}
+.mix-soon {
+  display: flex;
+  justify-content: safe center;
+  gap: 6px;
+  margin: 0 -12px;
+  padding: 2px 12px;
+  overflow: auto hidden;
+  scrollbar-width: none;
+}
+.mix-soon button {
+  flex: none;
+  height: 42px;
+  padding: 0 15px;
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.6);
+  font-size: 15px;
+  font-weight: 550;
+}
+.mix-soon button:hover {
+  background: #fff;
+}
+
+/* What's been made, standing along the bottom. */
+.mix-shelf {
+  position: relative;
+  flex: none;
+  display: flex;
+  justify-content: safe center;
+  gap: 30px;
+  margin-top: clamp(14px, 3.4vh, 38px);
+  padding: 12px 28px max(16px, env(safe-area-inset-bottom));
+  overflow: auto hidden;
+  scrollbar-width: none;
+}
+.mix-made {
+  position: relative;
+  flex: none;
+}
+.mix-made > button:first-child {
+  display: grid;
+  gap: 10px;
+  justify-items: center;
+}
+.mix-made-fan {
+  height: 112px;
+  min-width: 150px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: scale 0.2s;
+}
+.mix-made:hover .mix-made-fan {
+  scale: 1.05;
+}
+.mix-made-fan > img {
+  width: 58px;
+  height: 58px;
+  object-fit: contain;
+  margin: 0 -6px;
+}
+.mix-made-one {
+  position: relative;
+  flex: none;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(24, 32, 35, 0.2), 0 10px 18px -10px rgba(24, 32, 35, 0.5);
+}
+.mix-made-one + .mix-made-one {
+  margin-left: -30px;
+}
+.mix-made-one.is-shaped {
+  background: none;
+  box-shadow: none;
+  filter: drop-shadow(0 5px 7px rgba(24, 32, 35, 0.28));
+}
+.mix-made-one svg {
+  display: block;
+}
+.mix-made-name {
+  max-width: 190px;
+  padding: 0 24px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 600;
+}
+.mix-made-x {
+  position: absolute;
+  right: -12px;
+  bottom: -11px;
+  width: 42px;
+  height: 42px;
+  display: grid;
+  place-items: center;
+  color: var(--soft);
+}
+@media (hover: hover) {
+  .mix-made-x {
+    opacity: 0;
+  }
+  .mix-made:hover .mix-made-x,
+  .mix-made-x:focus-visible {
+    opacity: 1;
+  }
+}
+
 .mix-start-go {
   height: 46px;
   padding: 0 14px 0 18px;
@@ -111,66 +256,6 @@
   color: #66736f;
 }
 
-.mix-cards {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-}
-.mix-card {
-  min-width: 0;
-  padding: 12px 8px 11px 12px;
-  display: grid;
-  gap: 8px;
-  text-align: left;
-  border-radius: 16px;
-  background: rgba(255, 255, 255, 0.82);
-  line-height: 1.25;
-}
-.mix-card:hover {
-  background: #fff;
-}
-.mix-card:active {
-  scale: 0.98;
-}
-.mix-card b {
-  display: block;
-  font-size: 15px;
-  font-weight: 650;
-}
-.mix-card small {
-  display: block;
-  font-size: 13.5px;
-  color: var(--soft);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.mix-card-show {
-  height: 32px;
-  display: flex;
-  align-items: center;
-}
-.mix-card-logo {
-  max-width: 84px;
-  height: 30px;
-  object-fit: contain;
-  object-position: left;
-}
-.mix-card-pic {
-  width: 34px;
-  height: 34px;
-  border-radius: 8px;
-  border: 2px solid #fff;
-  object-fit: cover;
-  box-shadow: 0 1px 3px rgba(24, 32, 35, 0.3);
-}
-.mix-card-shape {
-  background: #a9b6ba;
-}
-.mix-card-shape[data-on] {
-  background: var(--ink);
-}
-
 /* With a keyboard up, the cloud and the box have the screen. */
 .mix-start.is-typing {
   position: absolute;
@@ -179,38 +264,49 @@
   z-index: 40;
   background: var(--sky);
 }
-.is-typing .mix-cards {
+.is-typing .mix-shelf,
+.is-typing .mix-desk h1 {
   display: none;
+}
+.is-typing .mix-desk {
+  padding-bottom: 8px;
 }
 
 .is-off {
   pointer-events: none;
 }
-.is-off .mix-desk {
+.is-off .mix-desk,
+.is-off .mix-shelf {
   transition: opacity 0.3s, translate 0.45s cubic-bezier(0.5, 0, 0.9, 0.5);
   opacity: 0;
   translate: 0 50px;
 }
 
 @media (min-width: 760px) {
-  .mix-desk {
-    padding-bottom: 5vh;
-    gap: 10px;
-  }
   .mix-ask {
     padding: 20px 12px 12px 24px;
   }
   .mix .mix-ask textarea {
     font-size: 21px;
   }
-  .mix-cards {
-    gap: 10px;
+}
+@media (max-width: 759px) {
+  .mix-add-name {
+    display: none;
   }
-  .mix-card {
-    grid-template-columns: auto minmax(0, 1fr);
-    align-items: center;
-    gap: 14px;
-    padding: 14px 16px;
+  .mix-shelf {
+    gap: 16px;
+    padding-inline: 16px;
+  }
+  .mix-made-fan {
+    height: 92px;
+    zoom: 0.82;
+  }
+}
+/* A short window gives up the big words before anything that does something. */
+@media (max-height: 620px) {
+  .mix-desk h1 {
+    display: none;
   }
 }
 
@@ -401,6 +497,13 @@
   text-align: center;
   font-size: 13.5px;
   line-height: 1.2;
+}
+.mix-format small {
+  display: block;
+  margin-top: 1px;
+  font-size: 12.5px;
+  font-weight: 400;
+  color: var(--soft);
 }
 .mix-format-shape {
   position: relative;
