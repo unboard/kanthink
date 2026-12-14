@@ -1,5 +1,5 @@
 import type { Metadata, Viewport } from 'next'
-import { fraunces, instrumentSans } from '@/app/fonts'
+import { instrumentSans } from '@/app/fonts'
 import './mix.css'
 import './start.css'
 
@@ -11,5 +11,5 @@ export const metadata: Metadata = {
 export const viewport: Viewport = { width: 'device-width', initialScale: 1, viewportFit: 'cover' }
 
 export default function MixLayout({ children }: { children: React.ReactNode }) {
-  return <div className={`mix ${instrumentSans.variable} ${fraunces.variable}`}>{children}</div>
+  return <div className={`mix ${instrumentSans.variable}`}>{children}</div>
 }

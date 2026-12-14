@@ -1519,8 +1519,7 @@ export function MixStudio() {
     >
       <div className="flex flex-col h-full" style={theme}>
         {/* Top */}
-        <div className={`mix-velvet${!mix && ready ? ' is-on' : ''}`} aria-hidden />
-        <header className={`mix-head${!mix && ready ? ' is-dark' : ''} relative z-30 flex items-center gap-1 px-3 h-[54px] shrink-0`}>
+        <header className="relative z-30 flex items-center gap-1 px-3 h-[54px] shrink-0">
           <button type="button" className="mix-btn" onClick={() => setMenu(menu === 'mixes' ? null : 'mixes')} aria-expanded={menu === 'mixes'}>
             <span className="truncate max-w-[46vw]">{plan?.title ?? 'The Mix'}</span>
             <ChevronDown size={15} aria-hidden />

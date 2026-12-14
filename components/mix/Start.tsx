@@ -1,39 +1,35 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
-import { Camera, Check, Globe, Images, LayoutGrid, Store, X } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ArrowUp, Camera, Check, Globe, Images, Store, X } from 'lucide-react'
 import { sized } from '@/lib/mix/browser'
 import { FORMATS, formatOf, type Format } from '@/lib/mix/formats'
 import type { MixProject } from '@/lib/mix/types'
 import type { PrintBrand } from '@/lib/print/types'
+import { FORMS, FORM_SIZE, formFor } from './forms'
+import { PixelCloud, type Shape } from './pixels'
 import { FormatPick, Sheet } from './Sheet'
 
 /**
- * The way in. One golden ticket to write on, whose stub tears off to start. What can go in
- * with the words (a business, pictures, which pieces) sits under it as three things to drop
- * in, each showing what's already there. The treats floating about are the examples.
+ * The way in: a cloud of pixels that listens, a box to write in, and the three things that
+ * can go in with the words. Left alone, the cloud drifts and turns into one idea after
+ * another. Once there are words it turns into what they're about, and a picture or a logo
+ * put in shows up in it too.
  */
 
 type Pic = { id: string; url: string; w: number; h: number; alpha: boolean; logo?: boolean }
-type Spot = [x: number, y: number, size: number, turn: number]
+const IDEAS = FORMS.flatMap((f, i) => (f.say ? [i] : []))
+/** Shown for the pieces it would pick by itself. */
+const USUAL = ['flyer-letter', 'postcard-6x4', 'social-square'].map(formatOf).filter((f): f is Format => !!f)
 
-/** Where each floats: on a phone, in the band over the ticket; on a laptop, all around it. Middles, in percent. */
-const TREATS: { file: string; name: string; say: string; phone?: Spot; desk: Spot }[] = [
-  { file: 'cupcake', name: 'Bakery', say: 'Grand opening for our bakery. Free cupcake with every coffee, Saturday 7am to noon.', phone: [13, 27, 88, -8], desk: [12, 19, 150, -9] },
-  { file: 'washer', name: 'Pressure washing', say: 'Pressure washing. Spring special, 15% off driveways and decks.', phone: [39, 22, 84, 6], desk: [33, 12, 124, 5] },
-  { file: 'soccer', name: 'Soccer camp', say: 'Summer soccer camp for kids ages 6 to 12. Sign up by June 1.', desk: [52, 9, 92, 8] },
-  { file: 'taco', name: 'Taco truck', say: 'Our taco truck is at the park every Friday night, 5 to 9.', phone: [66, 27, 92, 10], desk: [71, 13, 138, 9] },
-  { file: 'dog', name: 'Dog grooming', say: 'Dog grooming. New customers get half off the first bath.', phone: [90, 25, 88, 5], desk: [90, 21, 156, 6] },
-  { file: 'roller', name: 'House painting', say: 'Interior house painting with free estimates.', desk: [5, 49, 118, -12] },
-  { file: 'lantern', name: 'Holiday market', say: 'Downtown holiday market, the first weekend of December.', phone: [9, 76, 84, 6], desk: [16, 78, 132, 7] },
-  { file: 'guitar', name: 'Live music', say: 'Live music on the patio every Thursday at 7.', desk: [95, 53, 126, 14] },
-  { file: 'duck', name: 'Swim lessons', say: 'Swim lessons at the city pool, ages 4 to 10. Cheerful, for parents.', phone: [35, 74, 88, -6], desk: [85, 80, 146, -5] },
-  { file: 'key', name: 'Open house', say: 'Open house this Sunday from 1 to 3.', phone: [63, 78, 80, 8], desk: [30, 91, 108, -8] },
-  { file: 'cone', name: 'Ice cream social', say: 'Ice cream social for our school, Friday after the last bell.', phone: [89, 73, 94, 12], desk: [69, 91, 124, 10] },
-  { file: 'megaphone', name: 'Fundraiser', say: 'A 5K fundraiser for the fire department. Run it or walk it.', desk: [50, 91, 98, -6] },
-]
-
-const candy = (c: string) => ({ '--candy': `var(--${c})` }) as React.CSSProperties
+const load = (src: string) =>
+  new Promise<HTMLImageElement>((ok, no) => {
+    const img = new Image()
+    img.crossOrigin = 'anonymous'
+    img.onload = () => ok(img)
+    img.onerror = no
+    img.src = src
+  })
 
 export function Start({
   text,
@@ -85,11 +81,11 @@ export function Start({
   cost: string
 }) {
   const [sheet, setSheet] = useState<'business' | 'pictures' | 'pieces' | null>(null)
-  const [torn, setTorn] = useState(false)
+  const [off, setOff] = useState(false)
   const field = useRef<HTMLTextAreaElement>(null)
   const set = !!(text.trim() || site.trim() || attached.length || brand) && !uploading && ready
 
-  // A keyboard leaves about half a phone, so the ticket gets all of it.
+  // A keyboard leaves about half a phone: the cloud and the box share what's left.
   const [kb, setKb] = useState<{ top: number; height: number } | null>(null)
   useEffect(() => {
     const v = window.visualViewport
@@ -106,21 +102,124 @@ export function Start({
     if (window.matchMedia('(pointer: fine)').matches) field.current?.focus()
   }, [])
 
-  const tear = () => {
+  const main = useRef<HTMLElement>(null)
+  const air = useRef<HTMLDivElement>(null)
+  const canvas = useRef<HTMLCanvasElement>(null)
+  const cloud = useRef<PixelCloud | null>(null)
+  const sprite = useRef<HTMLImageElement | null>(null)
+  const still = useRef(false)
+  const [up, setUp] = useState(false)
+  /** The idea it's on. */
+  const [idea, setIdea] = useState(() => (Math.random() * IDEAS.length) | 0)
+  /** Something they just did, shown for a few seconds before it goes back to the words. */
+  const [moment, setMoment] = useState<Shape | null>(null)
+  const about = useMemo(() => formFor(text), [text])
+  const mine = !!text.trim()
+
+  useEffect(() => {
+    let gone = false
+    still.current = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    const box = new ResizeObserver(() => {
+      const m = main.current?.getBoundingClientRect()
+      const a = air.current?.getBoundingClientRect()
+      if (m && a) cloud.current?.fit(m.width, m.height, { x: a.left - m.left, y: a.top - m.top, w: a.width, h: a.height })
+    })
+    load('/mix/forms.webp')
+      .then((img) => {
+        if (gone || !canvas.current) return
+        sprite.current = img
+        cloud.current = new PixelCloud(canvas.current, { img, x: 0, y: 0, w: img.width, h: img.height }, still.current)
+        box.observe(main.current!)
+        box.observe(air.current!)
+        setUp(true)
+      })
+      // Without it there's still a box to write in.
+      .catch(() => {})
+    return () => {
+      gone = true
+      box.disconnect()
+      cloud.current?.stop()
+      cloud.current = null
+    }
+  }, [])
+
+  const form = useCallback((i: number): Shape | null => {
+    const img = sprite.current
+    return img && i >= 0 ? { img, x: (i % 8) * FORM_SIZE, y: Math.floor(i / 8) * FORM_SIZE, w: FORM_SIZE, h: FORM_SIZE } : null
+  }, [])
+
+  // What it's being right now. It never holds still for long.
+  useEffect(() => {
+    const c = cloud.current
+    if (!up || !c || off) return
+    if (moment) {
+      c.show(moment)
+      const t = setTimeout(() => setMoment(null), 4200)
+      return () => clearTimeout(t)
+    }
+    if (still.current) return c.show(form(mine ? about : IDEAS[idea]))
+    const timers: ReturnType<typeof setTimeout>[] = []
+    const after = (ms: number, fn: () => void) => timers.push(setTimeout(fn, ms))
+    if (mine) {
+      const again = () => {
+        c.show(form(about))
+        after(11000, () => {
+          c.show(null)
+          after(1500, again)
+        })
+      }
+      again()
+    } else {
+      c.show(null)
+      after(1500, () => c.show(form(IDEAS[idea])))
+      after(7200, () => setIdea((i) => (i + 1 + ((Math.random() * (IDEAS.length - 2)) | 0)) % IDEAS.length))
+    }
+    return () => timers.forEach(clearTimeout)
+  }, [up, mine, about, idea, moment, off, form])
+
+  useEffect(() => cloud.current?.churn(uploading), [uploading, up])
+
+  // A picture put in, or a business picked, turns up in the cloud.
+  const newest = attached[attached.length - 1]?.url
+  const logo = brand?.data.logo?.url
+  const seen = useRef<{ pic?: string; logo?: string } | null>(null)
+  useEffect(() => {
+    if (!up) return
+    const was = seen.current
+    seen.current = { pic: newest, logo }
+    // Not for what was already there when the page opened.
+    const src = !was ? null : newest && newest !== was.pic ? newest : logo && logo !== was.logo ? logo : null
+    if (!src) return
+    let gone = false
+    load(sized(src, 300))
+      .then((img) => !gone && setMoment({ img, x: 0, y: 0, w: img.naturalWidth || 300, h: img.naturalHeight || 300, flat: true }))
+      .catch(() => {})
+    return () => {
+      gone = true
+    }
+  }, [newest, logo, up])
+
+  const write = (v: string) => {
+    if (!still.current) cloud.current?.nudge(0.55)
+    setText(v)
+  }
+  const use = () => {
+    if (mine) return cloud.current?.nudge(still.current ? 0 : 2.4)
+    setText(FORMS[IDEAS[idea]].say!)
+    if (!still.current) cloud.current?.nudge(1.6)
+  }
+  const start = () => {
     if (signedOut) return signIn()
-    if (!set || torn) return
+    if (!set || off) return
     field.current?.blur()
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return go()
-    setTorn(true)
+    if (still.current || !cloud.current) return go()
+    setOff(true)
+    cloud.current.leave()
     setTimeout(go, 620)
   }
-  const tap = (say: string, el: HTMLElement) => {
-    // Never over something they wrote themselves.
-    if (!text.trim() || TREATS.some((t) => t.say === text)) setText(say)
-    el.firstElementChild?.animate(
-      [{ transform: 'none' }, { transform: 'scale(1.22) rotate(-9deg)' }, { transform: 'scale(.94) rotate(5deg)' }, { transform: 'none' }],
-      { duration: 480, easing: 'cubic-bezier(.3,.7,.3,1)' },
-    )
+  const reach = (e: React.PointerEvent) => {
+    const m = main.current!.getBoundingClientRect()
+    cloud.current?.touch({ x: e.clientX - m.left, y: e.clientY - m.top })
   }
 
   const made = wanted.map(formatOf).filter((f): f is Format => !!f)
@@ -128,88 +227,104 @@ export function Start({
   const started = others.filter((o) => o.plan).slice(0, 8)
 
   return (
-    <main className={`mix-start${torn ? ' is-torn' : ''}${kb ? ' is-typing' : ''}`} style={kb ?? undefined}>
-      <div className="mix-treats">
-        {TREATS.map((t, i) => (
-          <button
-            key={t.file}
-            type="button"
-            aria-label={`Example: ${t.name}`}
-            title={t.name}
-            className={`mix-treat${t.phone ? '' : ' is-wide'}`}
-            style={{ '--px': t.phone?.[0], '--py': t.phone?.[1], '--ps': t.phone?.[2], '--pr': t.phone?.[3], '--dx': t.desk[0], '--dy': t.desk[1], '--ds': t.desk[2], '--dr': t.desk[3], '--i': i } as React.CSSProperties}
-            onClick={(e) => tap(t.say, e.currentTarget)}
-          >
-            <span>
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={`/mix/${t.file}.webp`} alt="" draggable={false} />
-            </span>
-          </button>
-        ))}
-      </div>
+    <main
+      ref={main}
+      className={`mix-start${off ? ' is-off' : ''}${kb ? ' is-typing' : ''}`}
+      style={kb ?? undefined}
+      onPointerMove={reach}
+      onPointerDown={reach}
+      onPointerUp={(e) => e.pointerType !== 'mouse' && cloud.current?.touch(null)}
+      onPointerCancel={() => cloud.current?.touch(null)}
+      onPointerLeave={() => cloud.current?.touch(null)}
+    >
+      <h1 className="sr-only">Start a mix</h1>
+      <canvas ref={canvas} className={`mix-pixels${up ? ' is-up' : ''}`} aria-hidden />
+      <div ref={air} className="mix-air" onClick={use} aria-hidden />
 
       <div className="mix-desk">
-        <h1 className="mix-show mix-ask">What are you promoting?</h1>
-
-        <div className="mix-ticket">
-          <label className="mix-ticket-body">
-            <textarea
-              ref={field}
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault()
-                  tear()
-                }
-              }}
-              rows={2}
-              enterKeyHint="go"
-              aria-label="What are you promoting?"
-              placeholder="Type it here, or tap a treat for an idea"
-            />
-          </label>
-          <button type="button" className="mix-stub" disabled={!signedOut && !set} onMouseDown={(e) => e.preventDefault()} onClick={tear}>
-            <span className="mix-show">{signedOut ? 'Sign in to start' : 'Mix it'}</span>
+        <label className="mix-ask">
+          <textarea
+            ref={field}
+            value={text}
+            onChange={(e) => write(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault()
+                start()
+              }
+            }}
+            rows={2}
+            enterKeyHint="go"
+            aria-label="What the designs are for"
+            placeholder={FORMS[IDEAS[idea]].say}
+          />
+          <span className="flex items-center gap-2">
+            {!mine && (
+              <button type="button" className="mix-idea" onMouseDown={(e) => e.preventDefault()} onClick={use}>
+                Use this idea
+              </button>
+            )}
+            <span className="flex-1" />
             {!signedOut && <small>{uploading ? 'Adding your picture' : cost}</small>}
-          </button>
-        </div>
+            <button type="button" className="mix-start-go" disabled={!signedOut && !set} onMouseDown={(e) => e.preventDefault()} onClick={start}>
+              {signedOut ? 'Sign in to start' : 'Mix it'}
+              {!signedOut && <ArrowUp size={18} strokeWidth={2.4} aria-hidden />}
+            </button>
+          </span>
+        </label>
 
-        <div className="mix-drops" role="group" aria-label="Put in too, if you like">
-          <button type="button" className="mix-drop" style={candy('mint')} onClick={() => setSheet('business')}>
-            <span className="mix-drop-in" data-full={!!(brand || address) || undefined}>
+        <div className="mix-cards" role="group" aria-label="What goes in with it">
+          <button type="button" className="mix-card" onClick={() => setSheet('business')}>
+            <span className="mix-card-show" aria-hidden>
               {brand?.data.logo ? (
                 /* eslint-disable-next-line @next/next/no-img-element */
-                <img src={sized(brand.data.logo.url, 160)} alt="" style={{ objectFit: 'contain', padding: 9 }} />
+                <img src={sized(brand.data.logo.url, 200)} alt="" className="mix-card-logo" />
               ) : brand?.data.colors.length ? (
-                <span className="h-full w-full" style={{ background: `conic-gradient(${brand.data.colors.slice(0, 5).map((c, i, l) => `${c.hex} ${(i / l.length) * 360}deg ${((i + 1) / l.length) * 360}deg`).join(', ')})` }} />
+                <span className="flex -space-x-2">
+                  {brand.data.colors.slice(0, 4).map((c) => (
+                    <span key={c.hex} className="h-7 w-7 rounded-full border-2 border-white" style={{ background: c.hex }} />
+                  ))}
+                </span>
               ) : address ? (
-                <Globe size={25} aria-hidden />
+                <Globe size={24} />
               ) : (
-                <Store size={25} aria-hidden />
+                <Store size={24} />
               )}
             </span>
-            <b>Your business</b>
-            <small>{brand?.name ?? (address || 'Logo, colors, facts')}</small>
+            <span className="min-w-0">
+              <b>Business</b>
+              <small>{brand?.name ?? (address || 'Add yours')}</small>
+            </span>
           </button>
-          <button type="button" className="mix-drop" style={candy('bubblegum')} onClick={() => setSheet('pictures')}>
-            <span className="mix-drop-in" data-full={attached.length > 0 || undefined}>
+          <button type="button" className="mix-card" onClick={() => setSheet('pictures')}>
+            <span className="mix-card-show" aria-hidden>
               {attached.length ? (
-                /* eslint-disable-next-line @next/next/no-img-element */
-                <img src={sized(attached[attached.length - 1].url, 200)} alt="" />
+                <span className="flex -space-x-4">
+                  {attached.slice(-2).map((a, i) => (
+                    /* eslint-disable-next-line @next/next/no-img-element */
+                    <img key={a.id} src={sized(a.url, 160)} alt="" className="mix-card-pic" style={{ rotate: `${i ? 5 : -6}deg` }} />
+                  ))}
+                </span>
               ) : (
-                <Camera size={25} aria-hidden />
+                <Camera size={24} />
               )}
             </span>
-            <b>Pictures</b>
-            <small>{attached.length ? `${attached.length} going in` : tray.length ? `${tray.length} collected` : 'Things you like'}</small>
-          </button>
-          <button type="button" className="mix-drop" style={candy('tangerine')} onClick={() => setSheet('pieces')}>
-            <span className="mix-drop-in">
-              <LayoutGrid size={25} aria-hidden />
+            <span className="min-w-0">
+              <b>Pictures</b>
+              <small>{attached.length ? `${attached.length} going in` : tray.length ? `${tray.length} to pick from` : 'Add some'}</small>
             </span>
-            <b>What to make</b>
-            <small>{made.length === 1 ? made[0].name : made.length ? `${made.length} pieces` : 'Picked for you'}</small>
+          </button>
+          <button type="button" className="mix-card" onClick={() => setSheet('pieces')}>
+            <span className="mix-card-show gap-1" aria-hidden>
+              {(made.length ? made.slice(-3) : USUAL).map((f) => {
+                const k = 27 / Math.max(f.trim.w, f.trim.h)
+                return <span key={f.key} className="mix-card-shape" data-on={made.length > 0 || undefined} style={{ width: Math.max(6, f.trim.w * k), height: Math.max(6, f.trim.h * k), borderRadius: f.spec?.guide?.kind === 'circle' ? '50%' : 2 }} />
+              })}
+            </span>
+            <span className="min-w-0">
+              <b>Designs</b>
+              <small>{made.length === 1 ? made[0].name : made.length ? `${made.length} picked` : 'Best fit'}</small>
+            </span>
           </button>
         </div>
       </div>

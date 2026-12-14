@@ -1,45 +1,12 @@
 /*
- * The way into The Mix: a candy maker's velvet, with one golden ticket on it. Also the
- * sheets, which keep its colors wherever they open.
+ * The way into The Mix: a cloud of pixels in the same sky the ingredients will fill, a box
+ * to write in, and three cards for what goes in with it. Also the sheets they open.
  */
 
-.mix {
-  --velvet: #4a1245;
-  --plum: #3a0c36;
-  --gold: #ffc02e;
-  --bubblegum: #ff7fb0;
-  --mint: #66dcb9;
-  --tangerine: #ff8a3d;
-  --cream: #fff3dc;
-}
 .mix-show {
-  font-family: var(--font-fraunces), Georgia, serif;
-  font-weight: 800;
-  letter-spacing: -0.022em;
-  line-height: 1.02;
-}
-
-/* Drains away to the sky when the mixing starts. */
-.mix-velvet {
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  background: var(--velvet);
-  opacity: 0;
-  transition: opacity 0.9s;
-}
-.mix-velvet.is-on {
-  opacity: 1;
-  transition: none;
-}
-.mix-head > .mix-btn {
-  transition: color 0.5s;
-}
-.mix-head.is-dark > .mix-btn {
-  color: var(--cream);
-}
-.mix-head.is-dark > .mix-btn:hover {
-  background: rgba(255, 243, 220, 0.12);
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
 }
 
 .mix-start {
@@ -48,318 +15,202 @@
   display: flex;
   flex-direction: column;
   position: relative;
-  overflow: hidden auto;
-  scrollbar-width: none;
-  color: var(--cream);
+  overflow: hidden;
 }
-.mix-start :focus-visible {
-  outline-color: var(--cream);
+.mix-pixels {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  transition: opacity 0.6s;
+  pointer-events: none;
 }
-
-.mix-treats {
+.mix-pixels.is-up {
+  opacity: 1;
+}
+/* Where the cloud keeps to. */
+.mix-air {
   position: relative;
   flex: 1 1 0;
-  min-height: 150px;
+  min-height: 40px;
+  margin: 0 10px 10px;
+  cursor: pointer;
+  touch-action: none;
 }
-.mix-treat {
-  position: absolute;
-  left: calc(var(--px) * 1%);
-  top: calc(var(--py) * 1%);
-  width: calc(var(--ps) * min(1px, 0.26vw));
-  aspect-ratio: 1;
-  translate: -50% -50%;
-  rotate: calc(var(--pr) * 1deg);
-}
-.mix-treat.is-wide {
-  display: none;
-}
-.mix-treat > span {
-  display: block;
-  width: 100%;
-  height: 100%;
-}
-.mix-treat img {
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  user-select: none;
-  animation: mix-bob 9s ease-in-out infinite alternate;
-  animation-duration: calc(6s + var(--i) * 0.45s);
-  animation-delay: calc(var(--i) * -1.7s);
-}
-
 .mix-desk {
+  position: relative;
   flex: none;
   width: 100%;
-  max-width: 560px;
+  max-width: 744px;
   margin: 0 auto;
-  padding: 4px 18px max(18px, env(safe-area-inset-bottom));
-}
-.mix-ask {
-  font-size: clamp(34px, 10.4vw, 46px);
-  text-wrap: balance;
-  margin-bottom: 14px;
+  padding: 0 12px max(12px, env(safe-area-inset-bottom));
+  display: grid;
+  gap: 8px;
 }
 
-/* The ticket: a bite out of each end of the perforation, so the stub reads as tearable. */
-.mix-ticket {
-  --bite: 11px;
-  --hole: transparent var(--bite), #000 calc(var(--bite) + 0.5px);
-  color: var(--plum);
-}
-.mix-ticket-body,
-.mix-stub {
+.mix-ask {
   display: block;
-  width: 100%;
-  mask-image: radial-gradient(circle at var(--a), var(--hole)), radial-gradient(circle at var(--b), var(--hole));
-  mask-composite: intersect;
-}
-.mix-ticket-body {
-  --a: 0 100%;
-  --b: 100% 100%;
-  background: var(--gold);
-  border-radius: 14px 14px 0 0;
-  padding: 16px 20px 14px;
+  padding: 16px 10px 10px 18px;
+  border-radius: 22px;
+  background: var(--sheet);
+  box-shadow: 0 1px 2px rgba(24, 32, 35, 0.08), 0 18px 40px -20px rgba(24, 32, 35, 0.4);
   cursor: text;
 }
-.mix .mix-ticket textarea {
+.mix .mix-ask textarea {
   display: block;
   width: 100%;
-  min-height: 66px;
-  max-height: 30vh;
+  min-height: 54px;
+  max-height: 26vh;
+  margin-bottom: 8px;
+  padding-right: 8px;
   resize: none;
   field-sizing: content;
-  color: var(--plum);
-  caret-color: var(--plum);
-  font-family: var(--font-fraunces), Georgia, serif;
-  font-weight: 600;
-  font-size: 22px;
-  line-height: 1.24;
-  letter-spacing: -0.012em;
+  font-size: 19px;
+  line-height: 1.38;
+  letter-spacing: -0.008em;
 }
-.mix .mix-ticket textarea::placeholder {
-  color: rgba(58, 12, 54, 0.66);
-  font-weight: 500;
+.mix .mix-ask textarea::placeholder {
+  color: var(--soft);
 }
-.mix-stub {
-  --a: 0 0;
-  --b: 100% 0;
-  position: relative;
-  min-height: 66px;
-  padding: 10px 20px 12px;
-  border-radius: 0 0 14px 14px;
-  background: var(--bubblegum);
-  color: var(--plum);
-  text-align: center;
-  transform-origin: 100% 0;
-}
-.mix-stub::before {
-  content: '';
-  position: absolute;
-  left: 18px;
-  right: 18px;
-  top: -2px;
-  height: 4px;
-  background: radial-gradient(circle, var(--velvet) 1.9px, transparent 2.3px) 0 0 / 10px 4px round;
-}
-.mix-stub .mix-show {
-  display: block;
-  font-size: 25px;
-}
-.mix-stub small {
-  display: block;
-  margin-top: 2px;
+.mix-ask small {
   font-size: 13.5px;
-  line-height: 1.3;
+  color: var(--soft);
 }
-.mix-stub:disabled {
-  background: color-mix(in srgb, var(--bubblegum) 62%, var(--velvet));
+.mix-idea {
+  height: 44px;
+  margin-left: -8px;
+  padding: 0 10px;
+  border-radius: 12px;
+  font-size: 15px;
+  font-weight: 550;
+  text-decoration: underline;
+  text-decoration-color: rgba(24, 32, 35, 0.28);
+  text-underline-offset: 4px;
 }
-.mix-stub:not(:disabled):hover {
-  background: #ff95be;
+.mix-idea:hover {
+  background: var(--table);
 }
-.mix-stub:not(:disabled):active {
-  rotate: 0.8deg;
-  translate: 0 2px;
+.mix-start-go {
+  height: 46px;
+  padding: 0 14px 0 18px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  border-radius: 14px;
+  background: var(--ink);
+  color: #fff;
+  font-size: 16px;
+  font-weight: 650;
+}
+.mix-start-go:hover {
+  background: #2c383c;
+}
+.mix-start-go:disabled {
+  background: #dfe4e5;
+  color: #66736f;
 }
 
-/* What else can go in. */
-.mix-drops {
+.mix-cards {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 6px;
-  margin-top: 20px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
 }
-.mix-drop {
+.mix-card {
   min-width: 0;
+  padding: 12px 8px 11px 12px;
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  justify-items: center;
-  text-align: center;
+  gap: 8px;
+  text-align: left;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.82);
   line-height: 1.25;
 }
-.mix-drop b {
-  margin-top: 8px;
-  font-size: 14.5px;
-  font-weight: 600;
+.mix-card:hover {
+  background: #fff;
 }
-.mix-drop small {
-  max-width: 100%;
-  font-size: 13px;
-  color: #dcb9d3;
+.mix-card:active {
+  scale: 0.98;
+}
+.mix-card b {
+  display: block;
+  font-size: 15px;
+  font-weight: 650;
+}
+.mix-card small {
+  display: block;
+  font-size: 13.5px;
+  color: var(--soft);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* A gumdrop: domed on top, flat where it sits. */
-.mix-drop-in {
-  width: 62px;
-  height: 58px;
-  display: grid;
-  place-items: center;
-  overflow: hidden;
-  border-radius: 31px 31px 17px 17px;
-  background: var(--candy);
-  color: var(--plum);
-  box-shadow: inset 0 -5px 0 rgba(58, 12, 54, 0.16);
-  transition: scale 0.18s cubic-bezier(0.3, 1.6, 0.5, 1);
+.mix-card-show {
+  height: 32px;
+  display: flex;
+  align-items: center;
 }
-.mix-drop:active .mix-drop-in {
-  scale: 0.94 0.86;
+.mix-card-logo {
+  max-width: 84px;
+  height: 30px;
+  object-fit: contain;
+  object-position: left;
 }
-.mix-drop-in[data-full] {
-  background: #fff;
-  box-shadow: 0 0 0 3px var(--candy);
-}
-.mix-drop-in img {
-  width: 100%;
-  height: 100%;
+.mix-card-pic {
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  border: 2px solid #fff;
   object-fit: cover;
+  box-shadow: 0 1px 3px rgba(24, 32, 35, 0.3);
+}
+.mix-card-shape {
+  background: #a9b6ba;
+}
+.mix-card-shape[data-on] {
+  background: var(--ink);
 }
 
-/* With a keyboard up, the ticket has the screen. */
+/* With a keyboard up, the cloud and the box have the screen. */
 .mix-start.is-typing {
   position: absolute;
   left: 0;
   right: 0;
   z-index: 40;
-  background: var(--velvet);
-  justify-content: center;
+  background: var(--sky);
 }
-.is-typing .mix-treats,
-.is-typing .mix-drops {
+.is-typing .mix-cards {
   display: none;
 }
-.is-typing .mix-desk {
-  padding-top: 14px;
-  padding-bottom: 14px;
-}
-.is-typing .mix-ask {
-  font-size: 26px;
-  margin-bottom: 10px;
-}
 
-/* Torn off, and everything goes in. */
-.is-torn {
+.is-off {
   pointer-events: none;
-  overflow: hidden;
 }
-.is-torn .mix-stub {
-  transition: transform 0.6s cubic-bezier(0.5, 0, 0.8, 0.5), opacity 0.22s 0.38s;
-  transform: translate(14px, 40vh) rotate(24deg);
+.is-off .mix-desk {
+  transition: opacity 0.3s, translate 0.45s cubic-bezier(0.5, 0, 0.9, 0.5);
   opacity: 0;
-}
-.is-torn .mix-ask,
-.is-torn .mix-drops,
-.is-torn .mix-ticket-body {
-  transition: opacity 0.3s 0.28s;
-  opacity: 0;
-}
-.is-torn .mix-treat {
-  transition: all 0.48s cubic-bezier(0.6, 0, 0.85, 0.5);
-  transition-delay: calc(var(--i) * 12ms);
-  left: 50%;
-  top: 130%;
-  scale: 0.05;
-  rotate: 280deg;
+  translate: 0 50px;
 }
 
 @media (min-width: 760px) {
-  .mix-start {
-    justify-content: center;
-  }
-  .mix-treats {
-    position: absolute;
-    inset: 0;
-    overflow: hidden;
-  }
-  .mix-treat,
-  .mix-treat.is-wide {
-    display: block;
-    left: calc(var(--dx) * 1%);
-    top: calc(var(--dy) * 1%);
-    width: calc(var(--ds) * clamp(0.62px, 0.078vw, 1.25px));
-    rotate: calc(var(--dr) * 1deg);
-  }
-  .is-torn .mix-treat {
-    left: 50%;
-    top: 50%;
-    rotate: 280deg;
-  }
   .mix-desk {
-    position: relative;
-    max-width: 748px;
     padding-bottom: 5vh;
+    gap: 10px;
   }
   .mix-ask {
-    font-size: clamp(44px, 4.6vw, 60px);
-    text-align: center;
-    margin-bottom: 24px;
+    padding: 20px 12px 12px 24px;
   }
-  .mix-ticket {
-    --bite: 13px;
-    display: flex;
+  .mix .mix-ask textarea {
+    font-size: 21px;
   }
-  .mix-ticket-body {
-    --a: 100% 0;
-    flex: 1;
-    border-radius: 16px 0 0 16px;
-    padding: 24px 26px 22px 30px;
+  .mix-cards {
+    gap: 10px;
   }
-  .mix .mix-ticket textarea {
-    font-size: 26px;
-    min-height: 98px;
-  }
-  .mix-stub {
-    --b: 0 100%;
-    width: 172px;
-    flex: none;
-    border-radius: 0 16px 16px 0;
-    padding: 16px 14px;
-  }
-  .mix-stub::before {
-    left: -2px;
-    right: auto;
-    top: 19px;
-    bottom: 19px;
-    width: 4px;
-    height: auto;
-    background: radial-gradient(circle, var(--velvet) 1.9px, transparent 2.3px) 0 0 / 4px 10px round;
-  }
-  .mix-stub .mix-show {
-    font-size: 30px;
-  }
-  .mix-drops {
-    max-width: 460px;
-    margin: 30px auto 0;
-  }
-}
-@media (min-width: 760px) and (max-height: 620px) {
-  .mix-ask {
-    margin-bottom: 14px;
-  }
-  .mix-drops {
-    margin-top: 16px;
+  .mix-card {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 14px;
+    padding: 14px 16px;
   }
 }
 
@@ -376,7 +227,7 @@
   border: 0;
   border-radius: 24px 24px 0 0;
   background: #fff;
-  color: var(--plum);
+  color: var(--ink);
   overflow: hidden auto;
   overscroll-behavior: contain;
   animation: mix-sheet-up 0.34s cubic-bezier(0.2, 0.85, 0.25, 1);
@@ -385,13 +236,10 @@
   outline: none;
 }
 .mix-sheet::backdrop {
-  background: rgba(38, 8, 35, 0.55);
+  background: rgba(24, 32, 35, 0.42);
 }
 .mix-sheet-in {
-  --soft: #74566f;
-  --ink: var(--plum);
-  --table: #f5eef3;
-  --line: #eadfe7;
+  --table: #eff2f2;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 16px;
@@ -428,24 +276,25 @@
   justify-content: center;
   gap: 8px;
   border-radius: 16px;
-  background: var(--gold);
-  color: var(--plum);
+  background: var(--ink);
+  color: #fff;
   font-size: 17px;
   font-weight: 650;
   cursor: pointer;
 }
 .mix-go:hover {
-  background: #ffcb52;
+  background: #2c383c;
 }
 .mix-go:disabled {
   opacity: 0.5;
   pointer-events: none;
 }
 .mix-go.is-quiet {
+  color: var(--ink);
   background: var(--table);
 }
 .mix-go.is-quiet:hover {
-  background: #ecdfe8;
+  background: #e2e7e8;
 }
 .mix-go.mix-camera {
   display: none;
@@ -456,7 +305,7 @@
   }
 }
 .mix-go:focus-within {
-  outline: 2px solid var(--plum);
+  outline: 2px solid var(--ink);
   outline-offset: 2px;
 }
 .mix-sheet-foot {
@@ -470,14 +319,14 @@
   padding: 0 16px;
   border-radius: 14px;
   background: var(--table);
-  color: var(--plum);
+  color: var(--ink);
   font-size: 17px;
 }
 .mix .mix-field:focus-visible {
-  box-shadow: 0 0 0 2px var(--plum);
+  box-shadow: 0 0 0 2px var(--ink);
 }
 .mix .mix-field::placeholder {
-  color: #7d5f77;
+  color: #5d6a6d;
 }
 .mix-row:hover,
 .mix-row[aria-pressed='true'] {
@@ -514,7 +363,7 @@
   height: 100%;
 }
 .mix-pic[aria-pressed='true'] {
-  box-shadow: 0 0 0 4px var(--gold);
+  box-shadow: 0 0 0 2px #fff, 0 0 0 5px var(--ink);
 }
 .mix-pic > svg {
   position: absolute;
@@ -524,7 +373,8 @@
   width: 26px;
   height: 26px;
   border-radius: 50%;
-  background: var(--gold);
+  background: var(--ink);
+  color: #fff;
 }
 /* A fingertip wide, however small it looks. */
 .mix-pic-x {
@@ -542,7 +392,7 @@
   padding: 6px;
   border-radius: 50%;
   background: #fff;
-  box-shadow: 0 1px 4px rgba(58, 12, 54, 0.4);
+  box-shadow: 0 1px 4px rgba(24, 32, 35, 0.4);
 }
 .mix-format {
   width: 100%;
@@ -555,7 +405,7 @@
 .mix-format-shape {
   position: relative;
   display: block;
-  background: #d3bccd;
+  background: #b9c4c7;
 }
 .mix-format-shape > span {
   position: absolute;
@@ -568,22 +418,19 @@
   background: #fff;
 }
 .mix-format[aria-pressed='true'] {
-  background: var(--gold);
+  background: var(--table);
+  box-shadow: inset 0 0 0 2px var(--ink);
   font-weight: 650;
 }
 .mix-format[aria-pressed='true'] .mix-format-shape {
-  background: var(--plum);
+  background: var(--ink);
 }
 .mix-format[aria-pressed='true'] .mix-format-shape > span {
-  background: var(--gold);
+  background: var(--table);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .mix-treat img,
   .mix-sheet {
     animation: none;
-  }
-  .mix-velvet {
-    transition: none;
   }
 }

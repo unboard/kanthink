@@ -17,7 +17,7 @@ export function Sheet({ title, onClose, children }: { title: string; onClose: ()
     <dialog ref={box} tabIndex={-1} className="mix-sheet" aria-label={title} onClose={onClose} onClick={(e) => e.target === e.currentTarget && e.currentTarget.close()}>
       <div className="mix-sheet-in">
         <div className="flex items-center gap-2">
-          <h2 className="mix-show flex-1 text-[25px]">{title}</h2>
+          <h2 className="mix-show flex-1">{title}</h2>
           <button type="button" className="mix-btn is-icon -mr-1.5" aria-label="Close" onClick={() => box.current?.close()}>
             <X size={20} />
           </button>
