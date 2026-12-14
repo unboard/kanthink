@@ -104,7 +104,15 @@
 .mix-top > * {
   transition: opacity 0.35s 0.55s;
 }
-/* Making them: nothing on screen but ingredients coming together. Then it slides up. */
+/* Making them: nothing on screen but ingredients going round. Then it slides up. */
+.mix-top.is-stage .mix-piece {
+  transform-origin: 0 0;
+  transition: none;
+  will-change: transform;
+}
+.mix-top.is-settling .mix-piece {
+  transform-origin: 0 0;
+}
 .mix-top.is-stage {
   flex: 1 1 100%;
   height: 100%;
@@ -241,17 +249,12 @@
   }
 }
 .mix-condense {
-  animation: mix-condense 1.25s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+  animation: mix-condense 0.9s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
 }
 @keyframes mix-condense {
-  0%,
-  62% {
+  from {
     opacity: 0;
-    scale: 0.82;
-  }
-  100% {
-    opacity: 1;
-    scale: 1;
+    scale: 0.5;
   }
 }
 

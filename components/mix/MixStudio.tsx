@@ -639,9 +639,6 @@ export function MixStudio() {
       update(p.id, (x) => ({ ...x, prompt: brief.filter(Boolean).join('\n\n'), plan: r.plan, facts, pieces: [...mine, ...kept], brand: kit?.id, cents: x.cents + r.cents }))
       // Named for the first time: it's a business from now on.
       if (!kit && facts.name && status === 'authenticated') void remember()
-      requestAnimationFrame(() => {
-        if (live.current?.id === p.id) dust.current?.gather([...document.querySelectorAll('[data-piece]')].map((e) => e.getBoundingClientRect()))
-      })
       const refs = mine.filter((m) => m.role !== 'logo').map((m) => m.url)
       const photos = mine.filter((m) => m.opaque && m.role === 'photo').map((m) => m.url).slice(0, 4)
       if (photos.length) void liftFrom(p.id, r.plan, photos)
@@ -1532,10 +1529,8 @@ export function MixStudio() {
     if (!r || !dust.current) return
     const s = strip.current
     if (s) return dust.current.lift([{ url: p.url, rect: { left: r.width * 0.4, top: r.top + 160, width: r.width * 0.2, height: 80 } }], () => s.getBoundingClientRect())
-    const to = el.getBoundingClientRect()
-    landed.current = Math.max(landed.current, performance.now() + delay + 1250)
-    // Specks come out of the clump waiting nearby, or else the middle of the sky.
-    dust.current.send(p.url, dust.current.take(to, delay) ?? { left: r.left + r.width * (0.25 + Math.random() * 0.4), top: r.top + r.height * 0.3, width: r.width * 0.1, height: r.height * 0.4 }, to, delay)
+    landed.current = Math.max(landed.current, performance.now() + delay + 900)
+    dust.current.thin(delay)
   }, [])
 
   useEffect(() => {
@@ -1682,7 +1677,10 @@ export function MixStudio() {
               signedOut={signedOut}
               signIn={() => signIn('google', { callbackUrl: '/mix' })}
               ready={ready}
-              go={submit}
+              go={(colors) => {
+                dust.current?.palette(colors)
+                submit()
+              }}
               mixes={shelf}
               openMix={(o) => void listMixes().then((all) => {
                 setOthers(all)

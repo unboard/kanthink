@@ -196,6 +196,10 @@ export class Flock {
     this.tint = this.still ? 1 : 0
     if (this.still) this.draw()
   }
+  /** What it's wearing, for whatever flies next. */
+  get feathers(): string[] {
+    return Array.from({ length: 5 }, (_, i) => '#' + this.pal.slice(i * 3, i * 3 + 3).map((c) => Math.round(c * 255).toString(16).padStart(2, '0')).join(''))
+  }
   /** A start, as when a key is pressed. */
   nudge(force = 1) {
     if (!this.still) this.pulse = Math.min(0.55, this.pulse + 0.07 * force)

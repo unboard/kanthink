@@ -90,7 +90,8 @@ export function Start({
   signedOut: boolean
   signIn: () => void
   ready: boolean
-  go: () => void
+  /** Off to the making, in the colors the flock was flying. */
+  go: (colors: string[]) => void
   /** This business's first, then the rest. */
   mixes: MixProject[]
   openMix: (m: MixProject) => void
@@ -193,10 +194,11 @@ export function Start({
     if (signedOut) return signIn()
     if (!set || off) return
     field.current?.blur()
-    if (still.current || !flock.current) return go()
+    const colors = flock.current?.feathers ?? brand?.data.colors.map((c) => c.hex) ?? []
+    if (still.current || !flock.current) return go(colors)
     setOff(true)
     flock.current.leave()
-    setTimeout(go, 620)
+    setTimeout(() => go(colors), 620)
   }
   const reach = (e: React.PointerEvent) => {
     const m = main.current!.getBoundingClientRect()

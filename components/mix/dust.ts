@@ -31,18 +31,15 @@ interface Drift {
   v: number
   size: number
   color: string
-  /** The clump it has joined, or -1 while it's loose. */
-  knot: number
-  /** When its clump turned into an ingredient. */
+  /** When an ingredient took its place. */
   gone: number
 }
 
-/** Loose specks drawing together where an ingredient is about to be. */
-interface Knot {
-  x: number
-  y: number
-  born: number
-  ph: number
+/** The slow turn everything makes while a mix is being made: specks and ingredients alike. */
+export function orbit(w: number, h: number, a: number, r: number, y: number) {
+  const rx = Math.min(w * 0.46, Math.max(520, h * 0.8))
+  const ry = h * 0.36
+  return { x: w / 2 + Math.cos(a) * rx * r, y: h / 2 + Math.sin(a) * ry * r * 0.55 + y * ry * 0.45 + Math.sin(a * 2 + r * 9) * 8 }
 }
 
 /** A speck of an ingredient that's been put away: it flies up, then floats about until it's called back. */
@@ -107,7 +104,6 @@ export class Dust {
   private specks: Speck[] = []
   private drift: Drift[] = []
   private swirl: (() => Rect | null) | null = null
-  private knots = new Map<number, Knot>()
   private fade = 0
   private motes: Mote[] = []
   private home: (() => Rect | null) | null = null
@@ -142,7 +138,6 @@ export class Dust {
   /** A slow swirl of loose specks while there's nothing to hold yet. Null lets it go. */
   swirlIn(area: (() => Rect | null) | null) {
     this.swirl = area
-    if (!area) this.knots.clear()
     if (!area || this.still) return
     if (!this.drift.length)
       this.drift = Array.from({ length: 640 }, () => ({
@@ -152,53 +147,16 @@ export class Dust {
         v: rand(0.1, 0.32),
         size: rand(1.4, 4.2),
         color: this.colors[Math.floor(Math.random() * this.colors.length)],
-        knot: -1,
         gone: 0,
       }))
     this.wake()
   }
 
-  /** The loose specks start clumping, about where ingredients will come out. `keep` is already taken. */
-  gather(keep: Rect[]) {
-    const box = this.swirl?.()
-    if (!box || this.still) return
-    const cell = box.width < 640 ? 138 : 215
-    const cols = Math.max(2, Math.round(box.width / cell))
-    const rows = Math.max(2, Math.round(box.height / cell))
-    const now = performance.now()
-    this.knots.clear()
-    for (let i = 0; i < cols * rows; i++) {
-      const x = ((i % cols) + 0.5 + rand(-0.2, 0.2) + (Math.floor(i / cols) % 2 ? 0.12 : -0.12)) / cols
-      const y = (Math.floor(i / cols) + 0.5 + rand(-0.2, 0.2)) / rows
-      const px = box.left + x * box.width
-      const py = box.top + y * box.height
-      if (keep.some((r) => px > r.left - 24 && px < r.left + r.width + 24 && py > r.top - 24 && py < r.top + r.height + 24)) continue
-      this.knots.set(i, { x, y, born: now + Math.random() * 5000, ph: Math.random() * 99 })
-    }
-    const ids = [...this.knots.keys()]
-    // One in six stays loose, so there's always something drifting between.
-    this.drift.forEach((d, i) => (d.knot = ids.length && i % 6 ? ids[i % ids.length] : -1))
+  /** An ingredient has joined in, so there's a little less dust. */
+  thin(delay = 0) {
+    const loose = this.drift.filter((d) => !d.gone)
+    for (const d of loose.slice(0, Math.min(11, loose.length - 150))) d.gone = performance.now() + delay
   }
-
-  /** The clump nearest to where an ingredient is going. It's used up by this. */
-  take(to: Rect, delay = 0): Rect | null {
-    const box = this.swirl?.()
-    if (!box || !this.knots.size) return null
-    const now = performance.now()
-    let best = -1
-    let near = Infinity
-    for (const [i, k] of this.knots) {
-      const d = Math.hypot(box.left + k.x * box.width - to.left - to.width / 2, box.top + k.y * box.height - to.top - to.height / 2)
-      if (d < near) [best, near] = [i, d]
-    }
-    const k = this.knots.get(best)!
-    this.knots.delete(best)
-    for (const d of this.drift) if (d.knot === best) d.gone = now + delay
-    const r = this.reach(box)
-    return { left: box.left + k.x * box.width - r, top: box.top + k.y * box.height - r, width: r * 2, height: r * 2 }
-  }
-
-  private reach = (box: Rect) => (box.width < 640 ? 22 : 34)
 
   /** Resolves when the piece has landed. */
   async send(url: string, from: Rect, to: Rect, delay = 0): Promise<void> {
@@ -277,7 +235,6 @@ export class Dust {
     this.home = null
     this.specks = []
     this.drift = []
-    this.knots.clear()
     if (this.swirl) this.swirlIn(this.swirl)
     this.wake()
   }
@@ -315,35 +272,15 @@ export class Dust {
       const box = area ?? this.last
       if (box) {
         this.last = box
-        const cx = box.left + box.width / 2
-        const cy = box.top + box.height / 2
-        const rx = Math.min(box.width * 0.46, Math.max(520, box.height * 0.8))
-        const ry = box.height * 0.36
-        g.globalAlpha = 0.8 * this.fade
-        const reach = this.reach(box)
         let left = 0
         for (const d of this.drift) {
           const out = d.gone ? Math.max(0, (t - d.gone) / 600) : 0
           if (out >= 1) continue
           this.drift[left++] = d
-          const a = d.a + (t / 1000) * d.v
-          let x = cx + Math.cos(a) * rx * d.r
-          let size = d.size
-          let y = cy + Math.sin(a) * ry * d.r * 0.55 + d.y * ry * 0.45 + Math.sin(a * 2 + d.r * 9) * 8
-          const k = d.knot < 0 ? null : (this.knots.get(d.knot) ?? (d.gone ? this.spent(d) : null))
-          if (k) {
-            // Drawn in one by one, then turning slowly round each other.
-            const e = ease(Math.max(0, Math.min(1, (t - k.born - d.r * 1600) / 2600)))
-            const b = a * 3
-            const r = reach * d.r * (1 + 0.12 * Math.sin(t / 900 + k.ph))
-            x += (box.left + k.x * box.width + Math.cos(b) * r - x) * e
-            y += (box.top + k.y * box.height + Math.sin(b) * r + Math.sin(t / 1400 + k.ph) * 5 - y) * e
-            size *= 1 + 0.55 * e
-            this.where.set(d, k)
-          }
+          const { x, y } = orbit(box.width, box.height, d.a + (t / 1000) * d.v, d.r, d.y)
           g.globalAlpha = 0.8 * this.fade * (1 - out)
           g.fillStyle = d.color
-          g.fillRect(x, y, size, size)
+          g.fillRect(box.left + x, box.top + y, d.size, d.size)
         }
         this.drift.length = left
       }
@@ -399,8 +336,6 @@ export class Dust {
       this.drift = []
     }
   }
-  private where = new WeakMap<Drift, Knot>()
-  private spent = (d: Drift) => this.where.get(d) ?? null
   private last: Rect | null = null
   private calm = false
 

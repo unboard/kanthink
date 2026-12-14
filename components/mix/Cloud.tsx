@@ -3,6 +3,7 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { sized } from '@/lib/mix/browser'
 import type { Piece } from '@/lib/mix/types'
+import { orbit } from './dust'
 
 /**
  * The cloud: every ingredient, floating over the canvases. It's one wide drift that
@@ -27,13 +28,13 @@ export const Cloud = memo(function Cloud({
   onArrive,
 }: {
   pieces: Piece[]
-  /** While they're being made they have the whole screen, spread evenly however few there are. */
+  /** While they're being made they have the whole screen, and go round it with the specks. */
   stage: boolean
   picked: string | null
   onPick: (id: string | null) => void
   /** Pulled out of the cloud, on its way to a canvas. */
   onGrab: (piece: Piece, el: HTMLElement, e: PointerEvent) => void
-  /** A piece just appeared: its element, so specks can gather into it. */
+  /** A piece just appeared: its element, so the dust can make room for it. */
   onArrive: (piece: Piece, el: HTMLElement, delay: number) => void
 }) {
   const box = useRef<HTMLDivElement>(null)
@@ -58,26 +59,13 @@ export const Cloud = memo(function Cloud({
     const n = shown.length
     if (!n || !size.w) return { width: size.w, cell: 0, at: new Map<string, { x: number; y: number; s: number; r: number }>() }
     if (stage) {
-      const at = new Map<string, { x: number; y: number; s: number; r: number }>()
-      const cols = Math.max(1, Math.min(n, Math.round(Math.sqrt((n * size.w) / size.h))))
-      const rows = Math.ceil(n / cols)
-      const gy = size.h / rows
-      const cell = Math.min(size.w < 640 ? 150 : 210, Math.sqrt((size.w * size.h) / (cols * rows)) * 0.96)
-      shown.forEach((p, i) => {
-        const a = hash(`${p.id}a`) - 0.5
-        const b = hash(`${p.id}b`) - 0.5
-        const row = Math.floor(i / cols)
-        const across = row === rows - 1 ? n - row * cols : cols
-        const gx = size.w / across
-        const s = cell * (p.role === 'hero' ? 1.2 : p.role === 'texture' || p.opaque ? 0.78 : 0.92 + a * 0.2)
-        const inside = (v: number, max: number) => Math.max(s * 0.5, Math.min(max - s * 0.5, v))
-        at.set(p.id, {
-          x: inside(((i % cols) + 0.5 + a * 0.34 + (across < 2 ? 0 : row % 2 ? 0.1 : -0.1)) * gx, size.w),
-          y: inside((row + 0.5 + b * 0.34) * gy, size.h),
-          s,
-          r: p.opaque || p.role === 'logo' ? 0 : b * 18,
-        })
-      })
+      const cell = size.w < 640 ? 150 : 210
+      const at = new Map(
+        shown.map((p) => {
+          const s = cell * (p.role === 'hero' ? 1.2 : p.role === 'texture' || p.opaque ? 0.78 : 0.82 + hash(`${p.id}a`) * 0.2)
+          return [p.id, { x: 0, y: 0, s, r: p.opaque || p.role === 'logo' ? 0 : (hash(`${p.id}b`) - 0.5) * 18 }]
+        }),
+      )
       return { width: size.w, cell, at }
     }
     const ideal = Math.sqrt((size.w * size.h) / n) * 0.96
@@ -104,14 +92,54 @@ export const Cloud = memo(function Cloud({
   }, [shown, size, stage])
 
   const els = useRef(new Map<string, HTMLButtonElement>())
-  // Before paint, so a new piece is never seen whole before its specks arrive.
+  // Going round while they're made. Each keeps its own place in the turn from when it came, so
+  // nothing jumps as others join; they only get smaller to make room. Nearer ones are bigger.
+  const slots = useRef(new Map<string, number>())
+  const room = useRef(0)
+  useLayoutEffect(() => {
+    if (!stage || !place.cell) return
+    const still = matchMedia('(prefers-reduced-motion: reduce)').matches
+    const map = els.current
+    for (const p of shown) if (!slots.current.has(p.id)) slots.current.set(p.id, slots.current.size)
+    const want = Math.min(1, (Math.sqrt((Math.min(size.w, 1100) * size.h) / (shown.length + 1)) * 0.82) / place.cell)
+    room.current ||= want
+    let raf = 0
+    const turn = (t: number) => {
+      room.current += (want - room.current) * (still ? 1 : 0.03)
+      for (const p of shown) {
+        const el = map.get(p.id)
+        const at = place.at.get(p.id)
+        if (!el || !at) continue
+        const i = slots.current.get(p.id)!
+        const a = i * 2.39996 + (still ? 0 : t / 1000) * 0.17
+        const near = Math.sin(a)
+        const o = orbit(size.w, size.h, a, 0.5 + 0.5 * ((i * 0.7549 + 0.4) % 1), ((i * 0.5698 + 0.5) % 1) * 3.2 - 1.6)
+        const k = room.current * (0.95 + near * 0.25)
+        const most = at.s / Math.max(p.w, p.h)
+        const half = { w: (p.w * most * k) / 2, h: (p.h * most * k) / 2 }
+        const x = Math.max(half.w * 0.8, Math.min(size.w - half.w * 0.8, o.x))
+        const y = Math.max(half.h, Math.min(size.h - half.h - 8, o.y))
+        el.style.transform = `translate3d(${(x - half.w).toFixed(2)}px, ${(y - half.h).toFixed(2)}px, 0) scale(${k.toFixed(4)})`
+        const z = String(Math.round(near * 4) + 5)
+        if (el.style.zIndex !== z) el.style.zIndex = z
+      }
+      if (!still) raf = requestAnimationFrame(turn)
+    }
+    turn(performance.now())
+    return () => cancelAnimationFrame(raf)
+  }, [stage, shown, place, size])
+  useLayoutEffect(() => {
+    if (!stage) for (const el of els.current.values()) el.style.zIndex = ''
+  }, [stage])
+
+  // Before paint, so a new piece is never seen whole before it fades in.
   useLayoutEffect(() => {
     if (!place.cell) return
     const fresh = shown.filter((p) => !seen.current!.has(p.id))
     if (!fresh.length) return
     fresh.forEach((p, i) => {
       seen.current!.add(p.id)
-      // Slower while there's nothing else to look at, so each one is seen coming together.
+      // Slower while there's nothing else to look at, so each one is seen joining in.
       const d = i * (stage ? 170 : 70)
       const el = els.current.get(p.id)
       const img = el?.querySelector('img')
@@ -237,7 +265,7 @@ export const Cloud = memo(function Cloud({
                 pick(picked === p.id ? null : p.id)
               }}
               className={`mix-piece${picked === p.id ? ' is-picked' : ''}${picked && picked !== p.id ? ' is-dim' : ''}`}
-              style={{ width: w, height: h, transform: `translate3d(${Math.round(at.x - w / 2)}px, ${Math.round(at.y - h / 2)}px, 0)` }}
+              style={{ width: w, height: h, transform: stage ? undefined : `translate3d(${Math.round(at.x - w / 2)}px, ${Math.round(at.y - h / 2)}px, 0)` }}
             >
               <span className="mix-bob" style={{ animationDuration: `${6 + t * 6}s`, animationDelay: `${-t * 12}s` }}>
                 {/* eslint-disable-next-line @next/next/no-img-element */}
