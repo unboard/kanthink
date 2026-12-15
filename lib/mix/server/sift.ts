@@ -231,6 +231,8 @@ const gap = (a: string, b: string) => {
 
 export interface Sifted {
   logo: { png: Buffer; vector: boolean } | null
+  /** Other versions of the same logo: the mark alone, stacked, reversed. */
+  more: Buffer[]
   pictures: Buffer[]
   colors: string[]
   cents: number
@@ -244,6 +246,7 @@ export async function sift(ctx: Ctx, site: { name?: string; description?: string
   const photos = found.filter((g) => !logos.some((l) => alike(l.print, g.print))).slice(0, 18)
   const all = [...logos, ...photos]
   let pickLogo: Got | undefined = logos[0]
+  let others: Got[] = []
   let hollow = true
   let kept: Got[] = []
   let cents = 0
@@ -252,7 +255,7 @@ export async function sift(ctx: Ctx, site: { name?: string; description?: string
     const inks = (await Promise.all(logos.slice(0, 3).map(async (l) => extractPalette(await sharp(l.png).resize(96, 96, { fit: 'inside' }).ensureAlpha().raw().toBuffer(), 4, 4)))).flat()
     const choices = [...new Set([...inks, ...site.colors])].slice(0, 14)
     try {
-      const r = await ask<{ logo: number; hollow: boolean; colors: string[]; pictures: number[] }>(
+      const r = await ask<{ logo: number; also?: number[]; hollow: boolean; colors: string[]; pictures: number[] }>(
         ctx,
         FAST,
         [
@@ -263,18 +266,20 @@ export async function sift(ctx: Ctx, site: { name?: string; description?: string
 You're a picky art director about to make this business's printed marketing.
 
 logo: the number of its own main logo, the fullest version with the name in it. A seasonal or plainer version is fine when it's all there is. Never a partner's, a review site's, a payment mark or a menu icon. 0 if it isn't here.
+also: other versions of that same logo worth keeping, at most 2: the symbol on its own, a stacked or one-color version. Only the same company's same logo, never a near-duplicate of the one picked.
 hollow: true if that logo would look right with every bit of its background color cut away, inside the letters too. false if that color is also part of the drawing (a white face, white letters inside a shape).
 colors: the 1 to 4 colors this business owns, main one first, chosen only from: ${choices.join(', ') || 'none'}. Judge by the logo and signs, not by what's in the photos. No blacks or grays unless that's truly the brand.
 pictures: the numbers of the pictures you'd be proud to print, best first, at most 5. They must show this business's real work, product, people or place, well lit, with a clear subject. Leave out generic stock, banners and graphics with words, badges, maps, other logos, clutter, dull or dark snapshots, and the second of two that are nearly the same. An empty list is right when nothing is good enough.`,
           },
         ],
-        O({ logo: N(), hollow: B(), colors: A(S()), pictures: A(N()) }),
+        O({ logo: N(), also: A(N()), hollow: B(), colors: A(S()), pictures: A(N()) }),
         0,
         'low',
       )
       cents = r.cents
       // Sometimes it's in among the pictures.
       pickLogo = all[r.value.logo - 1]
+      others = (r.value.also ?? []).flatMap((n) => (n >= 1 && n <= logos.length && logos[n - 1] !== pickLogo ? [logos[n - 1]] : [])).slice(0, 2)
       hollow = r.value.hollow
       kept = (r.value.pictures ?? []).flatMap((n) => (n > logos.length && all[n - 1] && all[n - 1] !== pickLogo ? [all[n - 1]] : [])).slice(0, 5)
       const own = (r.value.colors ?? []).filter((c) => choices.some((k) => gap(k, c) < 12))
@@ -284,8 +289,9 @@ pictures: the numbers of the pictures you'd be proud to print, best first, at mo
       console.error('[mix] sift', e instanceof Error ? e.message : e)
     }
   }
-  const [logo, pictures] = await Promise.all([
+  const [logo, more, pictures] = await Promise.all([
     pickLogo ? finishLogo(pickLogo, hollow).catch(() => null) : null,
+    pickLogo ? Promise.all([...new Set(others)].map((g) => finishLogo(g, hollow).then((l): Buffer | null => l.png).catch(() => null))) : ([] as (Buffer | null)[]),
     Promise.all(
       [...new Set(kept)].map(async (g) => {
         const b = await best(g)
@@ -295,7 +301,7 @@ pictures: the numbers of the pictures you'd be proud to print, best first, at mo
       }),
     ),
   ])
-  return { logo, pictures: pictures.filter((p): p is Buffer => !!p), colors, cents }
+  return { logo, more: more.filter((p): p is Buffer => !!p), pictures: pictures.filter((p): p is Buffer => !!p), colors, cents }
 }
 
 async function finishLogo(g: Got, hollow: boolean) {

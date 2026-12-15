@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { signIn, useSession } from 'next-auth/react'
-import { ArrowUp, Camera, ChevronDown, ChevronLeft, Download, ImagePlus, Maximize2, Minimize2, PenLine, Plus, RefreshCw, Replace, Shapes, Trash2, Type, Undo2, X } from 'lucide-react'
+import { ArrowUp, Camera, ChevronDown, ChevronLeft, Download, ImagePlus, Maximize2, Minimize2, Palette, PenLine, Plus, RefreshCw, Replace, Shapes, Trash2, Type, Undo2, X } from 'lucide-react'
 import { api, shortId, uploadImage } from '@/components/print/api'
 import { buildPrintPdf } from '@/lib/print/pdf'
 import { loadFonts, look, mend, sideImage, sideVector, sized } from '@/lib/mix/browser'
@@ -13,6 +13,7 @@ import { restack } from '@/lib/mix/stack'
 import { zip } from '@/lib/mix/zip'
 import { BoardView, boxOf } from './BoardView'
 import { Look } from './Look'
+import { LogoLook } from './LogoLook'
 import { Business, Mark } from './Business'
 import { Formats, Sheet } from './Sheet'
 import { Snap } from './Snap'
@@ -197,7 +198,7 @@ export function MixStudio() {
   const [snaps, setSnaps] = useState<Attach[]>([])
   const [uploading, setUploading] = useState(false)
   const [wanted, setWanted] = useState<string[]>([])
-  const [menu, setMenu] = useState<'board' | 'sizes' | 'facts' | 'look' | null>(null)
+  const [menu, setMenu] = useState<'board' | 'sizes' | 'facts' | 'look' | 'logo' | null>(null)
   const [undo, setUndo] = useState<Board[][]>([])
   const [notice, setNotice] = useState<string | null>(null)
 
@@ -831,6 +832,22 @@ export function MixStudio() {
   const boardFormat = board && formatOf(board.format)
   const chosen = board && pick?.el ? board.sides.flatMap((s) => s.els).find((e) => e.id === pick.el) : undefined
   const pickedPiece = piece ? mix?.pieces.find((p) => p.id === piece) : undefined
+  const chosenLogo = chosen?.t === 'piece' ? mix?.pieces.find((p) => p.id === chosen.piece && p.role === 'logo') : undefined
+
+  /** A logo's inks, read once and kept on the piece. */
+  const separating = useRef(new Set<string>())
+  const separate = useCallback(
+    (p: Piece) => {
+      const id = live.current?.id
+      if (!id || p.inks || separating.current.has(p.id)) return
+      separating.current.add(p.id)
+      call<{ inks: NonNullable<Piece['inks']> }>({ op: 'inks', url: p.url })
+        .then((r) => update(id, (x) => ({ ...x, pieces: x.pieces.map((q) => (q.id === p.id ? { ...q, inks: r.inks } : q)) })))
+        .catch(() => update(id, (x) => ({ ...x, pieces: x.pieces.map((q) => (q.id === p.id ? { ...q, inks: [] } : q)) })))
+        .finally(() => separating.current.delete(p.id))
+    },
+    [update],
+  )
 
   const changeEl = useCallback(
     (boardId: string, el: El, remember = true) => {
@@ -871,6 +888,8 @@ export function MixStudio() {
     return pool[(pool.findIndex((p) => p.id === after) + 1) % pool.length]
   }
   const swapTo = (el: PieceEl, p: Piece): PieceEl => {
+    // A logo's inks are its own, so they don't carry over.
+    el = { ...el, inks: undefined }
     if (el.cover) return { ...el, piece: p.id }
     // Same center, same amount of canvas, the new piece's own proportions.
     const area = el.w * el.h
@@ -1921,6 +1940,18 @@ export function MixStudio() {
               )}
 
               {menu === 'look' && board && plan && (chosen?.t === 'shape' || chosen?.t === 'words') && !typing && <Look el={chosen} plan={plan} pieces={mix.pieces} onChange={(el, more) => changeEl(board.id, el, !more)} />}
+              {menu === 'logo' && board && plan && chosenLogo && chosen?.t === 'piece' && (
+                <LogoLook
+                  el={chosen}
+                  piece={chosenLogo}
+                  logos={mix.pieces.filter((p) => p.role === 'logo' && !p.tossed)}
+                  plan={plan}
+                  under={/^#[0-9a-f]{6}$/i.test(board.sides.find((s) => s.els.some((x) => x.id === chosen.id))?.bg ?? '') ? board.sides.find((s) => s.els.some((x) => x.id === chosen.id))!.bg : undefined}
+                  onChange={(el, more) => changeEl(board.id, el, !more)}
+                  toLogo={(p) => changeEl(board.id, swapTo(chosen, p))}
+                  separate={separate}
+                />
+              )}
 
               {/* The one input */}
               <div data-keep className="absolute inset-x-0 bottom-0 z-10 px-3 pointer-events-none" style={{ paddingBottom: 'max(14px, env(safe-area-inset-bottom))' }}>
@@ -1967,10 +1998,16 @@ export function MixStudio() {
                           {!phone && 'Fill'}
                         </button>
                       )}
-                      {chosen?.t === 'piece' && (
-                        <button type="button" className="mix-btn" onClick={swap}>
-                          <Replace size={17} aria-hidden /> Swap
+                      {chosenLogo ? (
+                        <button type="button" className="mix-btn" aria-expanded={menu === 'logo'} onClick={() => setMenu(menu === 'logo' ? null : 'logo')}>
+                          <Palette size={17} aria-hidden /> Logo
                         </button>
+                      ) : (
+                        chosen?.t === 'piece' && (
+                          <button type="button" className="mix-btn" onClick={swap}>
+                            <Replace size={17} aria-hidden /> Swap
+                          </button>
+                        )
                       )}
                       {chosen && !typing && (
                         <>

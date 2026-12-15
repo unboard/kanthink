@@ -102,6 +102,7 @@ export function Start({
   cost: string
 }) {
   const [sheet, setSheet] = useState<'pictures' | 'pieces' | 'colors' | null>(null)
+  const coloring = sheet === 'colors'
   const [off, setOff] = useState(false)
   const field = useRef<HTMLTextAreaElement>(null)
   // Its own colors, unless the words ask for others or somebody picks. Picking settles it.
@@ -230,7 +231,20 @@ export function Start({
       <canvas ref={canvas} className={`mix-pixels${up ? ' is-up' : ''}`} aria-hidden />
       <div ref={air} className="mix-air" aria-hidden />
 
-      <div className="mix-desk">
+      {coloring && (
+        <Colors
+          tint={tint}
+          own={{ name: hexes.length ? `${brand!.name}’s colors` : 'Pick for me', hexes: hexes.length ? hexes : ['#1f6f8b', '#f2b233', '#e5484d'] }}
+          words={text}
+          said={[said, offer(text)].filter((t): t is Tint => !!t)}
+          pick={(t) => {
+            flock.current?.nudge(3)
+            setPicked(t)
+          }}
+          onClose={() => setSheet(null)}
+        />
+      )}
+      <div className="mix-desk" hidden={coloring}>
         <h1>{brand ? `What’s next for ${brand.name}?` : 'What are we making?'}</h1>
         <label className="mix-ask">
           <textarea
@@ -291,7 +305,7 @@ export function Start({
           ))}
         </div>
       </div>
-      {mixes.length > 0 && <Shelf mixes={mixes} open={openMix} remove={removeMix} />}
+      {mixes.length > 0 && !coloring && <Shelf mixes={mixes} open={openMix} remove={removeMix} />}
 
       {sheet === 'pictures' && (
         <Sheet title="Pictures" onClose={() => setSheet(null)}>
@@ -350,16 +364,6 @@ export function Start({
             {attached.length ? `Put ${attached.length === 1 ? 'it' : `all ${attached.length}`} in` : 'Done'}
           </button>
         </Sheet>
-      )}
-
-      {sheet === 'colors' && (
-        <Colors
-          tint={tint}
-          own={{ name: hexes.length ? brand!.name : 'Pick for me', hexes: hexes.length ? hexes : ['#1f6f8b', '#f2b233', '#e5484d'] }}
-          ideas={[said, offer(text)].filter((t): t is Tint => !!t)}
-          pick={setPicked}
-          onClose={() => setSheet(null)}
-        />
       )}
 
       {sheet === 'pieces' && (

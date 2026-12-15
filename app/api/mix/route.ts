@@ -3,6 +3,7 @@ import { formatOf } from '@/lib/mix/formats'
 import { bake } from '@/lib/mix/server/bake'
 import { rememberBrand } from '@/lib/mix/server/brand'
 import { cleanLogo, lift, readSite, study } from '@/lib/mix/server/harvest'
+import { inksOf } from '@/lib/mix/server/inks'
 import { addPieces, makeCutouts, makeScenes, makeSurfaces, sheetOf } from '@/lib/mix/server/ingredients'
 import { makePlan, type Before } from '@/lib/mix/server/plan'
 import type { Tint } from '@/lib/mix/tint'
@@ -17,6 +18,7 @@ import { printUser } from '@/lib/print/server/store'
  *
  *   site     { url }                                          → { site, images, brand }   read a website, and remember it as a brand kit
  *   logo     { url }                                          → { image }   a logo made sharp, off its white box
+ *   inks     { url }                                          → { inks }   a logo's colors pulled apart, one mask each, so it can be printed in any (free)
  *   plan     { prompt?, images?, wanted?, site?, before?, tint? }    → { plan, attached, keep }  needs one of the first two or site. before is what the brand has from earlier mixes, keep the ids that come along
  *   lift     { plan, images, borrow? }                        → { pictures, pieces, style, colors }   take things out of photos
  *   study    { plan, images, wish? }                          → { recipe, pieces }   how a picture works, and what this mix needs to make one like it
@@ -118,6 +120,11 @@ export async function POST(request: Request) {
       case 'logo': {
         if (!own(body.url)) return bad()
         result = await cleanLogo(ctx, body.url)
+        break
+      }
+      case 'inks': {
+        if (!own(body.url)) return bad()
+        result = { ...(await inksOf(userId, body.url)), cents: 0 }
         break
       }
       case 'lift': {

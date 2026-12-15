@@ -146,19 +146,206 @@
 .mix-dots i + i {
   margin-left: -9px;
 }
-.mix-swatches {
+.mix-desk[hidden] {
+  display: none;
+}
+
+/* Colors for this one, in place of the box, under the pixels that show them. */
+.mix-colors {
+  position: relative;
+  flex: none;
+  width: calc(100% - 20px);
+  max-width: 800px;
+  max-height: min(64dvh, 620px);
+  margin: 0 auto max(10px, env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  border-radius: 24px;
+  background: var(--sheet);
+  box-shadow: 0 1px 2px rgba(24, 32, 35, 0.08), 0 18px 40px -20px rgba(24, 32, 35, 0.4);
+  animation: mix-colors-up 0.32s cubic-bezier(0.2, 0.85, 0.25, 1);
+}
+@keyframes mix-colors-up {
+  from {
+    translate: 0 40px;
+    opacity: 0;
+  }
+}
+.mix-colors-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 12px 10px 18px;
+}
+.mix-colors-now {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+}
+.mix-colors-now > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mix-colors-now .mix-dots i {
+  width: 28px;
+  height: 28px;
+}
+.mix-colors-body {
+  --table: #eff2f2;
+  min-height: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  padding: 2px 14px 16px;
   display: grid;
-  grid-template-columns: repeat(6, 44px);
-  justify-content: space-between;
-  gap: 12px 0;
+  gap: 16px;
 }
-.mix .mix-swatches button {
-  width: 44px;
-  height: 44px;
+.mix-colors-top {
+  display: flex;
+  gap: 8px;
+  min-height: 52px;
+  margin: 0 -14px;
+  padding: 2px 14px;
+  overflow: auto hidden;
+  scrollbar-width: none;
+}
+.mix-pill {
+  flex: none;
+  height: 48px;
+  padding: 0 16px 0 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  border-radius: 15px;
+  background: var(--table);
+  font-size: 15.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.mix-pill .mix-dots i {
+  border-color: var(--table);
+}
+.mix-pill:hover {
+  background: #e2e7e8;
+}
+.mix-pill[aria-pressed='true'] {
+  background: var(--ink);
+  color: #fff;
+}
+.mix-pill[aria-pressed='true'] .mix-dots i {
+  border-color: var(--ink);
+}
+.mix-pill.is-surprise {
+  padding-left: 14px;
+}
+.mix-themes {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  gap: 6px;
+  margin: 0 -6px;
+}
+.mix-themes button {
+  position: relative;
+  display: grid;
+  gap: 7px;
+  padding: 6px 6px 8px;
+  border-radius: 16px;
+  text-align: left;
+  font-size: 14px;
+  font-weight: 600;
+}
+.mix-themes button:hover,
+.mix-themes button[aria-pressed='true'] {
+  background: var(--table);
+}
+.mix-themes button > span:nth-child(2) {
+  padding: 0 18px 0 3px;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  line-height: 1.2;
+}
+.mix-themes svg {
+  position: absolute;
+  right: 9px;
+  bottom: 10px;
+}
+.mix-band {
+  height: 46px;
+  display: flex;
+  border-radius: 11px;
+  overflow: hidden;
+  box-shadow: inset 0 0 0 1px rgba(24, 32, 35, 0.08);
+}
+.mix-band i {
+  flex: 1;
+}
+.mix-band i:first-child {
+  flex: 1.7;
+}
+.mix-any {
+  display: grid;
+  gap: 10px;
+}
+.mix-any p {
+  font-size: 14.5px;
+  color: var(--soft);
+}
+.mix-any-field {
+  position: relative;
+  height: 128px;
+}
+.mix-any-field canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 14px;
+  touch-action: none;
+  cursor: crosshair;
+}
+.mix-any-field i {
+  position: absolute;
+  width: 26px;
+  height: 26px;
+  margin: -13px;
   border-radius: 50%;
+  border: 3px solid #fff;
+  box-shadow: 0 1px 4px rgba(24, 32, 35, 0.45);
+  pointer-events: none;
 }
-.mix .mix-swatches button[aria-pressed='true'] {
-  box-shadow: 0 0 0 3px #fff, 0 0 0 5.5px var(--ink);
+.mix-any-mine {
+  display: flex;
+  gap: 8px;
+}
+.mix-any-mine button {
+  height: 44px;
+  padding: 0 12px 0 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 14px;
+  background: var(--table);
+  color: var(--soft);
+}
+.mix-any-mine i {
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+}
+@media (min-width: 760px) {
+  .mix-colors {
+    margin-bottom: clamp(14px, 4vh, 40px);
+  }
+  .mix-any-field {
+    height: 150px;
+  }
 }
 .mix-soon {
   display: flex;

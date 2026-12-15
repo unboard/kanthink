@@ -35,6 +35,13 @@ export const PRODUCT_UPDATE_KIND_LABELS: Record<ProductUpdateKind, string> = {
 
 export const PRODUCT_UPDATES: ProductUpdate[] = [
   {
+    id: 'the-mix-themes-and-logo-colors',
+    date: '2026-12-14',
+    kind: 'capability',
+    title: 'The Mix: color themes, Surprise me, and your logo in any colors',
+    body: 'Tap the color dots under your words for themes that suit them, a Surprise me that follows what you wrote, or any color at all, with the pixels showing each one. On a design, tap your logo and Logo to print it in the mix’s colors, one color or white, change its colors one by one, or switch to another version of it.',
+  },
+  {
     id: 'the-mix-colors-for-this-one',
     date: '2026-12-14',
     kind: 'capability',

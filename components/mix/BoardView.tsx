@@ -40,12 +40,12 @@ function match(now: Element, next: Element, keep: Map<string, Element>) {
 const SideArt = memo(function SideArt({ side, held, live, format, plan, pieces, facts, uid, px }: { side: Side; held: string | null; live?: El; format: Format; plan: Plan; pieces: Piece[]; facts: Facts; uid: string; px: number }) {
   const [under, over] = useMemo(() => {
     const at = held ? side.els.findIndex((x) => x.id === held) : -1
-    const draw = (els: El[], layer?: 'over') => sideSvg({ ...side, els }, format, plan, pieces, facts, measure, { uid, clip: true, src: (p) => sized(p.url, px), layer })
+    const draw = (els: El[], layer?: 'over') => sideSvg({ ...side, els }, format, plan, pieces, facts, measure, { uid, clip: true, src: (p, k) => sized(k == null ? p.url : p.inks![k].url, px), layer })
     return at < 0 ? [draw(side.els), ''] : [draw(side.els.slice(0, at)), draw(side.els.slice(at + 1), 'over')]
   }, [side, held, format, plan, pieces, facts, uid, px])
   const own = held ? (live ?? side.els.find((x) => x.id === held)) : undefined
   const hand = useMemo(
-    () => (own ? sideSvg({ label: '', bg: '', els: [own] }, format, plan, pieces, facts, measure, { uid, clip: true, src: (p) => sized(p.url, px), layer: 'loose' }) : ''),
+    () => (own ? sideSvg({ label: '', bg: '', els: [own] }, format, plan, pieces, facts, measure, { uid, clip: true, src: (p, k) => sized(k == null ? p.url : p.inks![k].url, px), layer: 'loose' }) : ''),
     [own, format, plan, pieces, facts, uid, px],
   )
   const box = useRef<HTMLDivElement>(null)

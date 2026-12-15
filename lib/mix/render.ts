@@ -85,7 +85,8 @@ export function fitWords(el: Words, plan: Pick<Plan, 'fonts'>, facts: Facts, mea
 
 export interface RenderOpts {
   /** Swap piece URLs, e.g. for data URIs in an export or small thumbnails on the page. */
-  src?: (p: Piece) => string
+  /** Where a piece's picture comes from, or with `ink`, one of its inks' masks. */
+  src?: (p: Piece, ink?: number) => string
   fontCss?: string
   /** Prefix for ids, so several boards can share a document. */
   uid: string
@@ -169,7 +170,7 @@ export function sideSvg(side: Side, format: Format, plan: Pick<Plan, 'fonts' | '
   const defs: string[] = []
   const body: string[] = []
   const ink = plan.palette[0]?.hex ?? '#111111'
-  const href = (p: Piece) => esc(opts.src ? opts.src(p) : p.url)
+  const href = (p: Piece, ink?: number) => esc(opts.src ? opts.src(p, ink) : ink == null ? p.url : p.inks![ink].url)
   const shadowId = `${opts.uid}shadow`
   const shade = () => {
     if (!defs.some((d) => d.includes(`"${shadowId}"`)))
@@ -202,9 +203,21 @@ export function sideSvg(side: Side, format: Format, plan: Pick<Plan, 'fonts' | '
           defs.push(tintFilter(id, tint))
         filter = ` filter="url(#${id})"`
       }
-      body.push(
-        `<g ${attrs}${turn || flip ? ` transform="${turn}${flip}"` : ''}${el.shadow ? shade() : ''}><image href="${href(p)}" x="${n(el.x)}" y="${n(el.y)}" width="${n(el.w)}" height="${n(el.h)}" preserveAspectRatio="${el.cover ? 'xMidYMid slice' : 'xMidYMid meet'}"${filter}/></g>`,
-      )
+      const fit = `x="${n(el.x)}" y="${n(el.y)}" width="${n(el.w)}" height="${n(el.h)}" preserveAspectRatio="${el.cover ? 'xMidYMid slice' : 'xMidYMid meet'}"`
+      // A logo in other colors: its inks laid back over each other, each filled with its own.
+      const inks = !tint && el.inks?.length && p.inks?.length ? p.inks : null
+      const art = inks
+        ? inks
+            .map((k, i) => {
+              const c = el.inks![i] == null ? k.hex : el.inks![i] ? safeHex(el.inks![i], k.hex) : ''
+              if (!c) return ''
+              const id = `${opts.uid}t${c.slice(1)}`
+              if (!defs.some((d) => d.includes(`"${id}"`))) defs.push(tintFilter(id, c))
+              return `<image href="${href(p, i)}" ${fit} filter="url(#${id})"/>`
+            })
+            .join('')
+        : `<image href="${href(p)}" ${fit}${filter}/>`
+      body.push(`<g ${attrs}${turn || flip ? ` transform="${turn}${flip}"` : ''}${el.shadow ? shade() : ''}>${art}</g>`)
     } else if (el.t === 'shape') {
       const fill = safeHex(el.fill, ink)
       const inner = el.line ? `fill="none" stroke="${paint(el, el, fill)}" stroke-width="${n(el.line)}" stroke-linejoin="round"` : `fill="${paint(el, el, fill)}"`

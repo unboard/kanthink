@@ -318,6 +318,7 @@ export async function bake(ctx: Ctx, a: BakeArgs): Promise<{ idea: string; sides
   const has = real ?? (['name', 'phone', 'web'] as (keyof Facts)[])
   const tokens = has.map((k) => `{${k}}`).join(', ')
   const logo = pieces.findIndex((p) => p.role === 'logo') + 1
+  const alsoLogo = pieces.flatMap((p, i) => (p.role === 'logo' && i + 1 !== logo ? [i + 1] : []))
 
   const parts: Part[] = await contactSheet(pieces)
   parts.push({
@@ -362,7 +363,7 @@ WHAT GOOD LOOKS LIKE
 - Few elements, aligned to each other on purpose. Share edges. Keep generous empty space in one place, not a little everywhere.
 - Words sit on calm areas with strong contrast. Never put words over a busy picture without a panel behind them. Never put a dark picture on a dark field or a light one on a light field.
 - Don't scatter small pieces around as decoration. Don't line pieces up in a row like icons. Don't center everything.
-- ${logo ? `Their logo is number ${logo}. It signs every piece in place of typing {name}: whole, level, never cropped, on a calm area it stands out from, about a fifth to a third of the width. If it would disappear there, put a plain panel behind it; only a one-color logo may be tinted, to the lightest or darkest color.` : 'The business name is always there.'} So is one way to reach them if they have one. Both quiet and easy to find, except where the format says otherwise.${f.sides.length > 1 ? '\n- The sides belong together but are not the same layout: change the dominant picture, the field color, or both.' : ''}${
+- ${logo ? `Their logo is number ${logo}. It signs every piece in place of typing {name}: whole, level, never cropped, on a calm area it stands out from, about a fifth to a third of the width.${alsoLogo.length ? ` ${alsoLogo.join(' and ')} ${alsoLogo.length > 1 ? 'are other versions' : 'is another version'} of the same logo: use one of those instead where its shape fits better, never two logos on one side.` : ''} If it would disappear there, put a plain panel behind it; only a one-color logo may be tinted, to the lightest or darkest color.` : 'The business name is always there.'} So is one way to reach them if they have one. Both quiet and easy to find, except where the format says otherwise.${f.sides.length > 1 ? '\n- The sides belong together but are not the same layout: change the dominant picture, the field color, or both.' : ''}${
       a.others?.length ? `\n\nOther pieces in this campaign already use these ideas. Go somewhere else, with a different dominant ingredient and layout: ${a.others.join('; ')}.` : ''
     }`,
   })

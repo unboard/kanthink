@@ -232,7 +232,7 @@ async function readFresh(ctx: Ctx, url: string, address: string | null): Promise
     const s = await storeImage(isOpaque && !logo ? await sharp(png).jpeg({ quality: 92 }).toBuffer() : png, ctx.userId, 'assets').catch(() => null)
     return s && { url: s.url, w: s.width, h: s.height, alpha: !isOpaque, ...(logo ? { logo } : {}) }
   }
-  const images = (await Promise.all([...(sorted.logo ? [put(sorted.logo.png, true)] : []), ...sorted.pictures.map((p) => put(p, false))])).filter((f): f is Found => !!f)
+  const images = (await Promise.all([...(sorted.logo ? [put(sorted.logo.png, true), ...sorted.more.map((m) => put(m, true))] : []), ...sorted.pictures.map((p) => put(p, false))])).filter((f): f is Found => !!f)
   const site: Site = {
     name: str(found.name, 60),
     phone: str(found.phone, 30),

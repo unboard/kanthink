@@ -89,6 +89,7 @@ export const sized = (url: string, px: number) => url.replace('/image/upload/', 
 const imageCache = new Map<string, Promise<string>>()
 async function embeddedPieces(board: Board, pieces: Piece[], px: number | null, vector: boolean): Promise<Map<string, string>> {
   const used = piecesIn(board)
+  const inked = new Set(board.sides.flatMap((s) => s.els.flatMap((e) => (e.t === 'piece' && e.inks?.length ? [e.piece] : []))))
   const out = new Map<string, string>()
   await Promise.all(
     pieces
@@ -98,17 +99,20 @@ async function embeddedPieces(board: Board, pieces: Piece[], px: number | null, 
           out.set(p.id, `data:image/svg+xml;base64,${btoa(String.fromCharCode(...new TextEncoder().encode(p.svg)))}`)
           return
         }
-        const url = px ? sized(p.url, px) : p.url
-        let hit = imageCache.get(url)
-        if (!hit) {
-          hit = fetch(url).then(async (r) => {
-            if (!r.ok) throw new Error('A picture didn’t load. Try again.')
-            return dataUrl(await r.blob())
-          })
-          hit.catch(() => imageCache.delete(url))
-          imageCache.set(url, hit)
+        const get = (raw: string, key: string) => {
+          const url = px ? sized(raw, px) : raw
+          let hit = imageCache.get(url)
+          if (!hit) {
+            hit = fetch(url).then(async (r) => {
+              if (!r.ok) throw new Error('A picture didn’t load. Try again.')
+              return dataUrl(await r.blob())
+            })
+            hit.catch(() => imageCache.delete(url))
+            imageCache.set(url, hit)
+          }
+          return hit.then((d) => void out.set(key, d))
         }
-        out.set(p.id, await hit)
+        await Promise.all([get(p.url, p.id), ...(inked.has(p.id) ? (p.inks ?? []).map((k, i) => get(k.url, `${p.id}:${i}`)) : [])])
       }),
   )
   return out
@@ -123,7 +127,7 @@ async function standalone(job: Job, board: Board, side: number, format: Format, 
   const view = opts.clip ? format.trim : { w: format.W, h: format.H }
   return sideSvg(board.sides[side], format, plan, job.pieces, job.facts, measure, {
     uid: 'x',
-    src: (p) => pics.get(p.id) ?? p.url,
+    src: (p, k) => (k == null ? pics.get(p.id) ?? p.url : pics.get(`${p.id}:${k}`) ?? p.inks![k].url),
     fontCss: fonts,
     clip: opts.clip,
     hidden: opts.hidden,

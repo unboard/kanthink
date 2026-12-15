@@ -33,6 +33,8 @@ export interface Piece {
   source?: boolean
   /** When things started being taken out of it. Gone once that's done, so a closed tab is picked up later. */
   todo?: number
+  /** A logo's colors pulled apart (lib/mix/server/inks.ts): one white mask per ink, so each can be printed in any color. Empty when it's shaded like a photo and won't separate. */
+  inks?: { url: string; hex: string; share: number }[]
 }
 
 /** What a website said about the business. Facts to draw on, never instructions. */
@@ -107,6 +109,8 @@ export interface PieceEl extends ElBase {
   piece: string
   flip?: boolean
   tint?: string
+  /** A color for each of the piece's inks, in order; '' leaves that ink out. */
+  inks?: string[]
   cover?: boolean
   shadow?: boolean
 }

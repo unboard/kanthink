@@ -46,7 +46,7 @@ const Made = memo(function Made({ mix, open, remove }: { mix: MixProject; open: 
                     className={`mix-made-one${f.spec?.guide ? ' is-shaped' : ''}`}
                     style={{ width: f.trim.w * k, height: f.trim.h * k, rotate: `${boards.length > 1 ? TILT[i] : 0}deg`, zIndex: 3 - i }}
                     // Built and escaped in lib/mix/render.ts, the same as on the table.
-                    dangerouslySetInnerHTML={ready && plan ? { __html: sideSvg(b.sides[0], f, plan, mix.pieces, mix.facts, measure, { uid: `sh${b.id}`, clip: true, src: (p) => sized(p.url, 260) }) } : undefined}
+                    dangerouslySetInnerHTML={ready && plan ? { __html: sideSvg(b.sides[0], f, plan, mix.pieces, mix.facts, measure, { uid: `sh${b.id}`, clip: true, src: (p, k) => sized(k == null ? p.url : p.inks![k].url, 260) }) } : undefined}
                   />
                 )
               })
